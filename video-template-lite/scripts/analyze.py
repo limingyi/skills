@@ -196,6 +196,161 @@ def transition_guess(video: str, t_cut: float, fps: float, crop: str | None) -> 
     return {"type": kind, "duration": dur, "peakDiff": round(peak, 1), "frames": span}
 
 
+# ---------------------------------------------------------------- v1.2: 入场方向推断
+
+def entrance_guess(video: str, st: float, dur: float, fps: float, crop: str | None) -> dict:
+    """入场方向推断（非确定性，供 Agent 参考）: 对比入场早期帧与稳定帧，
+    在差分掩码内暴力搜索最优平移 (dx,dy) → 内容位移方向。
+    dx<0 = 内容左移（自右入场 slide-left）；dy<0 = 内容上移（slide-up）。
+    """
+    t0 = st + 0.12
+    t1 = st + min(0.95, max(0.6, dur / 3))
+    if t1 - t0 < 0.3:
+        return {"guess": "unknown", "note": "场景过短，无法推断"}
+    e = frame_signature(video, t0, crop, 256, 144)
+    s = frame_signature(video, t1, crop, 256, 144)
+    diff = np.abs(e - s)
+    mask = (diff > 14).astype(np.float32)
+    msum = max(float(mask.sum()), 1.0)
+    base = float((diff * mask).sum() / msum)
+    if float(mask.mean()) < 0.01 or base < 4:
+        return {"guess": "none", "strength": round(base, 1), "note": "开场近乎静止（无位移入场）"}
+    best = (0, 0, base)
+    for dx in range(-72, 73, 8):
+        for dy in range(-28, 29, 4):
+            if dx == 0 and dy == 0:
+                continue
+            shifted = np.roll(np.roll(e, dy, axis=0), dx, axis=1)
+            score = float((np.abs(shifted - s) * mask).sum() / msum)
+            if score < best[2] - 1.0:
+                best = (dx, dy, score)
+    dx, dy, score = best
+    improved = score < base * 0.72
+    if improved and abs(dx) >= 14 and abs(dx) >= abs(dy):
+        guess = "slide-left" if dx < 0 else "slide-right"
+    elif improved and dy <= -8:
+        guess = "slide-up"
+    elif improved and dy >= 8:
+        guess = "fade-down"
+    else:
+        guess = "fade-or-pop"
+    return {"guess": guess, "dx": int(dx), "dy": int(dy),
+            "strength": round(base, 1), "improvement": round(1 - score / max(base, 0.1), 2),
+            "note": "非确定性推断，Agent 读帧确认后填写 anim.type"}
+
+
+# ---------------------------------------------------------------- v1.2: 静音点吸附场景边界
+
+def snap_bounds_to_silence(bounds: list[float], silences: list[tuple[float, float]],
+                           min_dur: float = 0.8, tol: float = 0.6) -> tuple[list[float], list[dict]]:
+    """场景内边界吸附到附近的旁白停顿（静音段中点）。
+    命中条件: 边界落在静音段 ±tol 内且静音 ≥0.25s；同一段静音只吸附一次；
+    吸附后不得产生 <min_dur 的场景。"""
+    used: set[int] = set()
+    out = list(bounds)
+    corrections = []
+    for i in range(1, len(out) - 1):
+        b = out[i]
+        hit = None
+        for j, (s0, s1) in enumerate(silences):
+            if j in used or s1 - s0 < 0.25:
+                continue
+            if s0 - tol <= b <= s1 + tol:
+                hit = j
+                break
+        if hit is None:
+            continue
+        s0, s1 = silences[hit]
+        nb = round((s0 + s1) / 2, 2)
+        if abs(nb - b) > 0.05 and nb - out[i - 1] > min_dur and out[i + 1] - nb > min_dur:
+            out[i] = nb
+            used.add(hit)
+            corrections.append({"boundary": b, "snappedTo": nb, "silence": [round(s0, 2), round(s1, 2)]})
+    return out, corrections
+
+
+# ---------------------------------------------------------------- v1.2: 本地 OCR 回填文案
+
+_OCR_ENGINE = None
+
+
+def ocr_available() -> bool:
+    return ocr_engine() is not None
+
+
+def ocr_engine():
+    """本地 OCR（可选依赖 rapidocr）：不装则返回 None，功能优雅降级。"""
+    global _OCR_ENGINE
+    if _OCR_ENGINE is None:
+        try:
+            from rapidocr_onnxruntime import RapidOCR  # noqa: F401
+            import logging
+            logging.getLogger("rapidocr").setLevel(logging.ERROR)
+            _OCR_ENGINE = RapidOCR()
+        except Exception:
+            try:
+                from rapidocr import RapidOCR  # rapidocr ≥2.x
+                import logging
+                logging.getLogger("rapidocr").setLevel(logging.ERROR)
+                _OCR_ENGINE = RapidOCR()
+            except Exception:
+                _OCR_ENGINE = False
+    return _OCR_ENGINE or None
+
+
+def ocr_frame(png: str) -> list[dict]:
+    eng = ocr_engine()
+    if not eng:
+        return []
+    res = eng(png)
+    if isinstance(res, tuple):
+        res = res[0]
+    if res is None:
+        return []
+    items = []
+    if isinstance(res, list):                      # rapidocr_onnxruntime v1: [[box4x2, text, score], ...]
+        for box, text, score in res:
+            items.append((box, str(text), float(score)))
+    else:                                          # rapidocr v2: result.boxes/.txts/.scores
+        for box, text, score in zip(res.boxes, res.txts, res.scores):
+            items.append((box, str(text), float(score)))
+    out = []
+    for box, text, score in items:
+        text = text.strip()
+        if not text:
+            continue
+        xs = [float(p[0]) for p in box]
+        ys = [float(p[1]) for p in box]
+        out.append({"text": text, "score": round(score, 3),
+                    "box": [round(min(xs)), round(min(ys)), round(max(xs)), round(max(ys))]})
+    return out
+
+
+def _iou(a, b) -> float:
+    ix0, iy0 = max(a[0], b[0]), max(a[1], b[1])
+    ix1, iy1 = min(a[2], b[2]), min(a[3], b[3])
+    if ix1 <= ix0 or iy1 <= iy0:
+        return 0.0
+    inter = (ix1 - ix0) * (iy1 - iy0)
+    ua = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return inter / max(ua, 1e-6)
+
+
+def merge_ocr(frames_items: list[list[dict]]) -> list[dict]:
+    """多帧 OCR 去重合并：同文本且位置 IoU>0.4 视为同一元素，保留最高分；按阅读顺序排序。"""
+    merged: list[dict] = []
+    for items in frames_items:
+        for it in items:
+            hit = next((m for m in merged if m["text"] == it["text"] and _iou(m["box"], it["box"]) > 0.4), None)
+            if hit:
+                hit["score"] = max(hit["score"], it["score"])
+                hit["frames"] += 1
+            else:
+                merged.append({**it, "frames": 1})
+    merged.sort(key=lambda m: (m["box"][1] // 30, m["box"][0]))
+    return merged
+
+
 def make_dots_bg(bg_hex: str, out_png: str, size: tuple[int, int], spacing=DOT_SPACING,
                  radius=DOT_RADIUS, alpha=DOT_ALPHA, dots="stagger") -> str:
     im = Image.new("RGB", size, bg_hex)
@@ -269,6 +424,9 @@ def main() -> int:
     ap.add_argument("--canvas", default="1280x720")
     ap.add_argument("--fps", type=int, default=30)
     ap.add_argument("--skip-transitions", action="store_true", help="跳过转场推断（加速）")
+    ap.add_argument("--no-ocr", action="store_true", help="跳过本地 OCR 文案回填")
+    ap.add_argument("--ocr-frames", default="mid", help="参与 OCR 的抽帧标签，逗号分隔（默认 mid；可 start,mid,end）")
+    ap.add_argument("--no-snap", action="store_true", help="禁用静音点吸附场景边界")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args()
 
@@ -294,9 +452,19 @@ def main() -> int:
     crop = args.crop or detect_crop(args.video)
     if args.scenes:
         bounds = sorted({round(float(x), 2) for x in args.scenes.split(",")})
+        snap_applied = False
     else:
         bounds = [0.0] + scene_cuts(args.video, args.threshold, args.fps, duration) + [round(duration, 2)]
         bounds = sorted(set(bounds))
+        snap_applied = True
+    has_audio = any(s["codec_type"] == "audio" for s in info["streams"])
+    corrections = []
+    if snap_applied and not args.no_snap and has_audio and len(bounds) > 2:
+        # v1.2: 场景内边界吸附到旁白停顿（静音 ≥0.25s 且与边界距离 ≤0.6s）
+        silences = silence_map(args.video, noise="-35dB", d=0.25)
+        bounds, corrections = snap_bounds_to_silence(bounds, silences)
+        if corrections:
+            print(f"[analyze] 静音吸附: {len(corrections)} 处边界已对齐旁白停顿", flush=True)
     scenes = [(bounds[i], bounds[i + 1]) for i in range(len(bounds) - 1)]
     if not (1 <= len(scenes) <= 30):
         print(f"场景数异常: {len(scenes)}，请用 --scenes 手动指定边界", file=sys.stderr)
@@ -307,12 +475,17 @@ def main() -> int:
     os.makedirs(bg_dir, exist_ok=True)
 
     report = {
-        "schema": "vtl-analyze/1",
+        "schema": "vtl-analyze/2",
         "video": os.path.abspath(args.video), "sha256": sha256(args.video), "duration": round(duration, 3),
         "source": {"w": vs["width"], "h": vs["height"], "fps": vs["r_frame_rate"]},
         "crop": crop, "canvas": {"w": cw, "h": ch, "fps": args.fps},
         "scenes": [], "transitions": [], "caption": {}, "narration": [],
+        "boundaryCorrection": corrections,
+        "ocr": ({"available": False, "hint": "pip install rapidocr-onnxruntime（本地 OCR，自动回填 frames/ 中的文案与位置）"}
+                if args.no_ocr or not ocr_available() else {"available": True, "frames": args.ocr_frames}),
     }
+    ocr_on = (not args.no_ocr) and ocr_available()
+    ocr_tags = [t.strip() for t in args.ocr_frames.split(",") if t.strip()]
 
     for i, (st, en) in enumerate(scenes, 1):
         sid = f"scene-{i:02d}"
@@ -327,11 +500,19 @@ def main() -> int:
             make_dots_bg(bg, bg_png, (cw, ch))
         else:
             make_plain_bg(bg, bg_png, (cw, ch))
+        fw, fh = Image.open(paths["mid"]).size
+        ocr_items = merge_ocr([ocr_frame(paths[t]) for t in ocr_tags if t in paths]) if ocr_on else []
+        for it in ocr_items:   # 帧内像素 → 画布相对比例，方便映射布局 zone
+            b = it["box"]
+            it["ratio"] = [round(b[0] / fw, 3), round(b[1] / fh, 3), round(b[2] / fw, 3), round(b[3] / fh, 3)]
         report["scenes"].append({
             "id": sid, "start": st, "end": en, "duration": round(en - st, 2),
             "bg": bg, "bgStyle": "dots" if has_dots else "plain", "bgPng": f"assets/bg/bg-{sid}.png",
             "textStyle": text_style_probe(paths["mid"]),
             "captionProbe": caption_region_probe(paths["mid"]),
+            "entrance": entrance_guess(args.video, st, en - st, args.fps, crop),
+            "ocr": ocr_items,
+            "ocrNote": "本地 OCR 自动回填；Agent 需校对错漏字并按语义分组为元素" if ocr_items else "",
             "frames": {k: os.path.relpath(v, args.out).replace(os.sep, "/") for k, v in paths.items()},
             "layout": None, "elements": [],     # ← Agent 读帧后填写
         })
@@ -352,7 +533,6 @@ def main() -> int:
     # 音频
     narr_dir = os.path.join(args.out, "assets", "narration")
     segs = [(s["id"], s["start"], s["end"]) for s in report["scenes"]]
-    has_audio = any(s["codec_type"] == "audio" for s in info["streams"])
     if has_audio:
         report["narration"] = [os.path.relpath(p, args.out).replace(os.sep, "/") for p in slice_audio(args.video, segs, narr_dir)]
         ref = os.path.join(args.out, "assets", "bgm-reference.m4a")
@@ -366,8 +546,14 @@ def main() -> int:
     with open(os.path.join(args.out, "analyze-report.json"), "w", encoding="utf-8") as fp:
         json.dump(report, fp, ensure_ascii=False, indent=2)
     print(json.dumps(report, ensure_ascii=False, indent=2))
-    print(f"\n[analyze] 完成: {len(scenes)} 场景, 色板 {len(report['palette'])} 色, 转场 {len(report['transitions'])} 处 → {args.out}")
-    print("[analyze] 下一步: Agent 读取 frames/ 回填 layout/elements/caption 后生成 template.json")
+    print(f"\n[analyze] 完成: {len(scenes)} 场景, 色板 {len(report['palette'])} 色, 转场 {len(report['transitions'])} 处, "
+          f"静音吸附 {len(corrections)} 处 → {args.out}")
+    if ocr_on:
+        n_items = sum(len(s["ocr"]) for s in report["scenes"])
+        print(f"[analyze] OCR 文案: {n_items} 条（Agent 校对错漏字并语义分组）")
+    elif not report["ocr"]["available"]:
+        print(f"[analyze] OCR 未启用: {report['ocr'].get('hint', '')}")
+    print("[analyze] 下一步: Agent 读取 frames/ + ocr/entrance 字段回填 layout/elements/caption 后生成 template.json")
     return 0
 
 

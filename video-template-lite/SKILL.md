@@ -24,10 +24,14 @@ description: 把 PPT 风格产品介绍视频转为可复用模板（提取背�
 ### 步骤 1：分析（视频 → 模板）
 
 ```bash
-cd <skill-root>/scripts && python vtl.py analyze --video <in.mp4> --out <template-dir> [--scenes 3.0,5.7,...] [--crop w:h:x:y]
+cd <skill-root>/scripts && python vtl.py analyze --video <in.mp4> --out <template-dir> [--scenes 3.0,5.7,...] [--crop w:h:x:y] [--no-ocr] [--ocr-frames start,mid,end]
 ```
 
-脚本产出 `analyze-report.json`（场景边界、背景色/点阵、色板、文字样式探测、字幕区探测、转场类型/时长、音频切片）+ `frames/scene-NN-{start,mid,end}.png`。
+脚本产出 `analyze-report.json`（场景边界、背景色/点阵、色板、文字样式探测、字幕区探测、转场类型/时长、音频切片）+ `frames/scene-NN-{start,mid,end}.png`。v1.2 起自动化增强：
+
+- **本地 OCR 回填文案**：已装 `rapidocr-onnxruntime` 时自动识别 frames/ 中的文案写入 `scenes[N].ocr`（text/score/box/ratio，多帧去重合并、按阅读顺序排序）；未装自动跳过并提示 `pip install rapidocr-onnxruntime`
+- **入场方向推断**：`scenes[N].entrance.guess`（slide-left/right/up/fade-or-pop，帧差+位移搜索的非确定性推断，Agent 读帧确认）
+- **静音点吸附边界**：自动检测的切点自动对齐旁白停顿（±0.6s 内的 ≥0.25s 静音段中点），修正记录在 `boundaryCorrection`；手动 `--scenes` 不吸附
 
 **Agent 必须读帧回填**（脚本不做视觉理解）：逐场景读 `frames/`，填写 [references/analysis-checklist.md](references/analysis-checklist.md) 列出的全部字段——版式、文案、元素、进入/退出/强调动画、转场、主题/文字样式/阴影/描边、字幕样式。无原片字幕时，字幕样式继承文字风格，默认白字 + 深色描边。
 
@@ -74,6 +78,9 @@ python vtl.py qc --video <out.mp4> --spec <spec.json> --out-dir <qc-dir>
 | 字幕 | `scenes[N].caption.segments[].text/start/end` |
 | BGM | `bgm.file`（旁白处自动闪避） |
 | 只重渲某场景 | `render --only <场景id>`（其余复用缓存帧，秒级） |
+| 旁白转字幕 | `python vtl.py captions --narration audio/narration-S3.mp3 --text "文案" --spec <spec> --scene S3`（标点分句+按时长对齐，直写 caption.segments） |
+
+`captions` 参数：`--start`（首条起始，默认 0.3s）、`--tail`（末尾留白，默认 0.3s）、`--max-chars`（单条 ≤20 字，超长自动硬切）、`--out segments.json`（只输出不写 spec）。
 
 旁白 TTS 配方（音色/语速/裁剪静音/字幕对齐）见 [references/tts-recipe.md](references/tts-recipe.md)；无正版 BGM 时 `python vtl.py bgm --out bgm.mp3 --duration 90` 生成占位。
 

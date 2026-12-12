@@ -7,8 +7,10 @@
 
 | 字段 | 来源 | 说明 |
 |---|---|---|
-| start / end / duration | ✓ 脚本 | 切点 ±0.5s 容差；手动 `--scenes` 可修正 |
-| layout | Agent | 从闭集选最接近的：`title-top-shot-center` `versus-duo` `title-left-shot-right` `title-top-card-center` `cover-center` `bullets-center` `end-reveal`；都不像时选最接近的并在 TEMPLATE.md 记录差异 |
+| start / end / duration | ✓ 脚本 | 切点 ±0.5s 容差；自动切点已吸附旁白停顿（`boundaryCorrection` 记录修正）；手动 `--scenes` 可修正且不吸附 |
+| layout | Agent | 从闭集选最接近的：`title-top-shot-center` `versus-duo` `title-left-shot-right` `title-top-card-center` `cover-center` `bullets-center` `end-reveal`，或 `free`（元素逐个带 zone）；预设都不像时选最接近的并在 TEMPLATE.md 记录差异 |
+| ocr 文案 | ✓ 本地 OCR（需 `pip install rapidocr-onnxruntime`） | `scenes[N].ocr[]`：text/score/box(帧内 px)/ratio(画布相对比例)/frames(命中帧数)；**Agent 必须校对错漏字**、按语义分组为元素（标题/正文/徽章），OCR 不区分元素归属 |
+| entrance 入场方向参考 | ✓ 脚本（帧差+位移搜索） | `scenes[N].entrance.guess`（slide-left/right/up、fade-down、fade-or-pop、none）；**非确定性**，读 start/mid 帧对比确认后才写入 anim.type |
 
 ## 2. 主题与背景
 
@@ -51,7 +53,7 @@
 | 情况 | 处理 |
 |---|---|
 | ✓ 脚本 `likelyCaption` 且 Agent 确认有字幕 | 记录：位置（底部偏移）、字号、颜色、描边色/宽、背景条、每屏行数、每段时长节奏 |
-| 无原片字幕 | 字幕样式与文字风格一致：字体同 `theme.text.font`，默认白字 + 深色描边（0.12em），置于安全区底部上方；`segments` 与旁白对齐，每段 ≤20 字（单行） |
+| 无原片字幕 | 字幕样式与文字风格一致：字体同 `theme.text.font`，默认白字 + 深色描边（0.12em），置于安全区底部上方；`segments` 与旁白对齐——直接用 `vtl.py captions --narration <音频> --text <文案> --spec <spec> --scene <S id>` 自动分句对齐，每段 ≤20 字（单行） |
 
 ## 6. 音频
 

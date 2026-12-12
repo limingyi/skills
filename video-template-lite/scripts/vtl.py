@@ -6,6 +6,7 @@
   layout   布局质检（溢出/截断/重叠/越安全区/字幕遮挡）
   render   模板 + 素材 → 视频（--backend html|ffmpeg；html 后端 --only 场景 增量渲染）
   qc       成片质检（时长漂移/静音尾/削波 + 抽帧 contact sheet）
+  captions 旁白音频 + 文案 → 字幕 segments（标点分句 + 时长对齐，可直写 spec）
   bgm      生成占位 BGM
   doctor   环境自检（ffmpeg/Python/Node/playwright/浏览器/中文字体）
 
@@ -57,6 +58,12 @@ def cmd_analyze(a) -> int:
         cmd += ["--crop", a.crop]
     if a.skip_transitions:
         cmd += ["--skip-transitions"]
+    if a.no_ocr:
+        cmd += ["--no-ocr"]
+    if a.ocr_frames != "mid":
+        cmd += ["--ocr-frames", a.ocr_frames]
+    if a.no_snap:
+        cmd += ["--no-snap"]
     return subprocess.call(cmd, env=_utf8_env())
 
 
@@ -256,6 +263,107 @@ def cmd_bgm(a) -> int:
                             "--bpm", str(a.bpm), "--style", a.style, "--out", a.out], env=_utf8_env())
 
 
+# ---------------------------------------------------------------- v1.2: 旁白 → 字幕自动对齐
+
+def split_caption_clauses(text: str, max_chars: int = 20) -> list[str]:
+    """旁白文案 → 字幕分句：按标点切句、合并过短句、超长句均匀硬切（默认 ≤20 字/条）。"""
+    parts = re.split(r"(?<=[，。！？；、…！,.:;!?])", text.strip())
+    clauses = [p.strip() for p in parts if p.strip()]
+    merged: list[str] = []
+    for c in clauses:
+        if merged and (len(merged[-1]) < 4 or len(c) < 4) and len(merged[-1]) + len(c) <= max_chars:
+            merged[-1] += c
+        else:
+            merged.append(c)
+    out: list[str] = []
+    for c in merged:
+        if len(c) <= max_chars:
+            out.append(c)
+        else:
+            n = -(-len(c) // max_chars)
+            step = -(-len(c) // n)
+            for k in range(0, len(c), step):
+                out.append(c[k:k + step])
+    return out
+
+
+def cmd_captions(a) -> int:
+    import render as ff
+    if a.text_file and not a.text:
+        with open(a.text_file, encoding="utf-8-sig") as fp:
+            a.text = fp.read()
+    if not (a.text or "").strip():
+        print("需要 --text 或 --text-file 提供旁白文案", file=sys.stderr)
+        return 1
+    if not os.path.isfile(a.narration):
+        print(f"旁白音频不存在: {a.narration}", file=sys.stderr)
+        return 1
+    dur = ff.ffprobe_dur(a.narration)
+    clauses = split_caption_clauses(a.text, a.max_chars)
+    if not clauses:
+        print("文案切分结果为空", file=sys.stderr)
+        return 2
+    total = sum(len(c) for c in clauses)
+    start, tail = a.start, a.tail
+    avail = dur - start - tail
+    if avail <= 0:
+        print(f"旁白时长 {dur:.2f}s 过短（start {start}s + tail {tail}s 无可用区间）", file=sys.stderr)
+        return 2
+    t = start
+    segs = []
+    for c in clauses:
+        d = avail * len(c) / total
+        segs.append({"text": c, "start": round(t, 2), "end": round(t + d, 2)})
+        t += d
+    segs[-1]["end"] = round(start + avail, 2)   # 消除舍入漂移
+
+    patched = False
+    if a.spec and a.scene:
+        spec = load_json(a.spec)
+        base = os.path.dirname(os.path.abspath(a.spec))
+        scenes = spec.get("scenes") or []
+        idx = None
+        key = a.scene
+        num = key[1:] if key[:1] in ("S", "s") and key[1:].isdigit() else key
+        if num.isdigit() and 1 <= int(num) <= len(scenes):
+            idx = int(num) - 1
+        else:
+            idx = next((i for i, s in enumerate(scenes) if str(s.get("id", "")) == key), None)
+        if idx is None:
+            print(f"--scene '{a.scene}' 未匹配到场景（可用: {', '.join(str(s.get('id', i + 1)) for i, s in enumerate(scenes))}）", file=sys.stderr)
+            return 1
+        sc = scenes[idx]
+        need = start + dur
+        if float(sc.get("duration", 0)) < need + 0.2:
+            print(f"[warn] 场景 {sc.get('id', idx + 1)} 时长 {sc.get('duration')}s < 旁白+start {need:.2f}s，建议加长场景", file=sys.stderr)
+        cap = sc.get("caption") or {}
+        cap["segments"] = segs
+        sc["caption"] = cap
+        with open(a.spec, "w", encoding="utf-8") as fp:
+            json.dump(spec, fp, ensure_ascii=False, indent=2)
+            fp.write("\n")
+        patched = True
+    elif a.out:
+        with open(a.out, "w", encoding="utf-8") as fp:
+            json.dump(segs, fp, ensure_ascii=False, indent=2)
+            fp.write("\n")
+    print(json.dumps({
+        "narration": os.path.abspath(a.narration), "duration": round(dur, 2),
+        "segments": len(segs), "maxChars": a.max_chars,
+        "patched": f"{a.spec} → scenes[{a.scene}].caption.segments" if patched else None,
+        "segmentsList": segs,
+    }, ensure_ascii=False, indent=2))
+    if patched:
+        errors, warns = validate_spec(load_json(a.spec), base)
+        if errors:
+            print(json.dumps({"ok": False, "errors": errors}, ensure_ascii=False, indent=2), file=sys.stderr)
+            return 2
+        if warns:
+            for w in warns:
+                print(f"[warn] {w}")
+    return 0
+
+
 def _cjk_font_ok() -> bool:
     try:
         if sys.platform == "win32":
@@ -310,6 +418,15 @@ def cmd_doctor(a) -> int:
     else:
         add(True, "浏览器", detail="（装好 playwright 后再检测）", critical=False)
     add(_cjk_font_ok(), "中文字体", hint="Windows 需微软雅黑；macOS PingFang；Linux 装 Noto CJK", critical=False)
+    ocr_ok = False
+    try:
+        sys.path.insert(0, HERE)
+        from analyze import ocr_available  # noqa: F401
+        ocr_ok = ocr_available()
+    except Exception:
+        ocr_ok = False
+    add(ocr_ok, "本地 OCR (rapidocr)", detail="可选：analyze 自动回填文案" if ocr_ok else "未安装",
+        hint="pip install rapidocr-onnxruntime", critical=False)
     enc = (getattr(sys.stdout, "encoding", "") or "").lower().replace("-", "")
     add(enc == "utf8", f"控制台编码 {getattr(sys.stdout, 'encoding', '?')}",
         detail="已自动按 UTF-8 输出" if enc != "utf8" else "", critical=False)
@@ -344,6 +461,9 @@ def main() -> int:
     p.add_argument("--canvas", default="1280x720")
     p.add_argument("--fps", type=int, default=30)
     p.add_argument("--skip-transitions", action="store_true")
+    p.add_argument("--no-ocr", action="store_true", help="跳过本地 OCR 文案回填")
+    p.add_argument("--ocr-frames", default="mid", help="OCR 抽帧标签（默认 mid，可 start,mid,end）")
+    p.add_argument("--no-snap", action="store_true", help="禁用静音点吸附场景边界")
     p.set_defaults(fn=cmd_analyze)
     p = sub.add_parser("validate", help="校验 spec 契约")
     p.add_argument("--spec", required=True)
@@ -374,6 +494,17 @@ def main() -> int:
     p.add_argument("--bpm", type=float, default=108)
     p.add_argument("--style", choices=["corporate", "calm"], default="corporate")
     p.set_defaults(fn=cmd_bgm)
+    p = sub.add_parser("captions", help="旁白音频 + 文案 → 字幕 segments（按标点分句、按时长对齐，可直写 spec）")
+    p.add_argument("--narration", required=True, help="旁白音频文件（取时长做对齐基准）")
+    p.add_argument("--text", help="旁白文案（与 --text-file 二选一）")
+    p.add_argument("--text-file", help="旁白文案文件（UTF-8）")
+    p.add_argument("--spec", help="直写该 spec 的 caption.segments")
+    p.add_argument("--scene", help="配合 --spec：场景 id（S3）或序号（3）")
+    p.add_argument("--out", help="仅输出 segments JSON 到该文件（不写 spec）")
+    p.add_argument("--start", type=float, default=0.3, help="首条字幕起始（场景内相对秒）")
+    p.add_argument("--tail", type=float, default=0.3, help="末条字幕结束前留白（秒）")
+    p.add_argument("--max-chars", type=int, default=20, help="单条字幕最大字数")
+    p.set_defaults(fn=cmd_captions)
     p = sub.add_parser("doctor", help="环境自检（ffmpeg/Python/Node/playwright/浏览器/中文字体）")
     p.set_defaults(fn=cmd_doctor)
     a = ap.parse_args()
