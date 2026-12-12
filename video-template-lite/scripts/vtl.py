@@ -4,18 +4,21 @@
   analyze  视频 → 模板骨架（测量层；版式/文案由 Agent 读 frames/ 回填）
   validate 校验 video-spec.json / template.json 契约
   layout   布局质检（溢出/截断/重叠/越安全区/字幕遮挡）
-  render   模板 + 素材 → 视频（--backend html|ffmpeg）
+  render   模板 + 素材 → 视频（--backend html|ffmpeg；html 后端 --only 场景 增量渲染）
   qc       成片质检（时长漂移/静音尾/削波 + 抽帧 contact sheet）
   bgm      生成占位 BGM
+  doctor   环境自检（ffmpeg/Python/Node/playwright/浏览器/中文字体）
 
 通用: --json 输出结构化结果；退出码 0 成功 / 1 环境或输入错误 / 2 契约错误。
-工作目录: 任意；所有路径参数相对当前目录解析。
+工作目录: 任意；所有路径参数相对当前目录解析。GBK 控制台自动按 UTF-8 输出。
 """
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 
@@ -23,7 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 LAYOUTS = {"title-top-shot-center", "versus-duo", "title-left-shot-right", "title-top-card-center",
-           "cover-center", "bullets-center", "end-reveal"}
+           "cover-center", "bullets-center", "end-reveal", "free"}
 ELEMENT_TYPES = {"title", "eyebrow", "subtitle", "body", "bullets", "screenshot", "image",
                  "badge", "endcard", "shape"}
 ENTRANCES = {"fade", "fade-up", "fade-down", "slide-left", "slide-right", "slide-up", "drop-back", "pop",
@@ -35,8 +38,14 @@ TRANSITIONS = {"cut", "fade", "slideleft", "slideright", "slideup", "slidedown",
 
 
 def load_json(path: str) -> dict:
-    with open(path, encoding="utf-8") as fp:
+    with open(path, encoding="utf-8-sig") as fp:   # utf-8-sig 兼容带 BOM 的文件（Windows 编辑器常见）
         return json.load(fp)
+
+
+def _utf8_env() -> dict:
+    env = dict(os.environ)
+    env["PYTHONIOENCODING"] = "utf-8"
+    return env
 
 
 def cmd_analyze(a) -> int:
@@ -48,7 +57,7 @@ def cmd_analyze(a) -> int:
         cmd += ["--crop", a.crop]
     if a.skip_transitions:
         cmd += ["--skip-transitions"]
-    return subprocess.call(cmd)
+    return subprocess.call(cmd, env=_utf8_env())
 
 
 def _check_anim(issues, where, anim, allowed, dur_max):
@@ -86,6 +95,17 @@ def validate_spec(spec: dict, base: str) -> tuple[list[str], list[str]]:
             ew = f"{w}.elements[{j}]"
             if e.get("type") not in ELEMENT_TYPES:
                 errors.append(f"{ew}: type '{e.get('type')}' 不在闭集")
+            zone = e.get("zone")
+            if zone is not None:
+                ok4 = isinstance(zone, list) and len(zone) == 4 and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in zone)
+                if not ok4:
+                    errors.append(f"{ew}: zone 需为 [x,y,w,h] 四个数字（相对可用区比例）")
+                elif any(v < 0 or v > 1 for v in zone):
+                    errors.append(f"{ew}: zone 值需在 0..1 内，当前 {zone}")
+            if s.get("layout") == "free" and zone is None:
+                errors.append(f"{ew}: free 布局元素必须带 zone:[x,y,w,h]")
+            if e.get("type") == "shape" and not (e.get("fill") or e.get("border") or e.get("color")):
+                warns.append(f"{ew}: shape 无 fill/border/color 将不可见")
             if e.get("type") in ("screenshot", "image") and not e.get("src"):
                 errors.append(f"{ew}: screenshot/image 缺少 src")
             if e.get("src") and e.get("type") in ("screenshot", "image") and not os.path.isfile(os.path.join(base, e["src"])):
@@ -144,7 +164,7 @@ def cmd_layout(a) -> int:
     cmd = ["node", os.path.join(HERE, "node", "qc_layout.js"), "--spec", a.spec]
     if a.out:
         cmd += ["--out", a.out]
-    return subprocess.call(cmd)
+    return subprocess.call(cmd, env=_utf8_env())
 
 
 def cmd_render(a) -> int:
@@ -156,16 +176,26 @@ def cmd_render(a) -> int:
     if warns:
         for w in warns:
             print(f"[warn] {w}")
+    if getattr(a, "only", None) and a.backend == "ffmpeg":
+        print("[render] --only 仅支持 html 后端（增量渲染基于帧缓存）", file=sys.stderr)
+        return 1
     if a.backend == "html" and not a.skip_layout_check:
-        rc = subprocess.call(["node", os.path.join(HERE, "node", "qc_layout.js"), "--spec", a.spec])
+        rc = subprocess.call(["node", os.path.join(HERE, "node", "qc_layout.js"), "--spec", a.spec], env=_utf8_env())
         if rc == 1 and not a.force:
             print("[render] 布局质检存在 ERROR，已中止；加 --force 可强制渲染", file=sys.stderr)
             return 2
     script = "render_html.py" if a.backend == "html" else "render.py"
     cmd = [sys.executable, os.path.join(HERE, script), "--spec", a.spec, "--out", a.out]
-    if a.backend == "html" and a.keep_frames:
-        cmd.append("--keep-frames")
-    return subprocess.call(cmd)
+    if a.backend == "html":
+        if getattr(a, "only", None):
+            cmd += ["--only", a.only]
+        if getattr(a, "no_cache", False):
+            cmd.append("--no-cache")
+        if getattr(a, "cache_dir", None):
+            cmd += ["--cache-dir", a.cache_dir]
+        if a.keep_frames:
+            cmd.append("--keep-frames")
+    return subprocess.call(cmd, env=_utf8_env())
 
 
 def cmd_qc(a) -> int:
@@ -223,10 +253,86 @@ def cmd_qc(a) -> int:
 
 def cmd_bgm(a) -> int:
     return subprocess.call([sys.executable, os.path.join(HERE, "gen_bgm.py"), "--duration", str(a.duration),
-                            "--bpm", str(a.bpm), "--style", a.style, "--out", a.out])
+                            "--bpm", str(a.bpm), "--style", a.style, "--out", a.out], env=_utf8_env())
+
+
+def _cjk_font_ok() -> bool:
+    try:
+        if sys.platform == "win32":
+            fonts_dir = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
+            return any(os.path.isfile(os.path.join(fonts_dir, f))
+                       for f in ("msyh.ttc", "msyh.ttf", "msyhbd.ttc", "simhei.ttf"))
+        if sys.platform == "darwin":
+            return os.path.isfile("/System/Library/Fonts/PingFang.ttc")
+        fc = shutil.which("fc-list")
+        if not fc:
+            return False
+        out = subprocess.run(["fc-list", ":lang=zh", "family"], capture_output=True, text=True, timeout=10)
+        return bool(out.stdout.strip())
+    except Exception:
+        return False
+
+
+def cmd_doctor(a) -> int:
+    import importlib.util
+    rows = []
+
+    def add(ok, name, detail="", hint="", critical=True):
+        rows.append({"ok": bool(ok), "name": name, "detail": detail, "hint": hint, "critical": critical})
+
+    v = sys.version_info
+    add(v >= (3, 10), f"Python {v.major}.{v.minor}.{v.micro}", "" if v >= (3, 10) else "需 ≥3.10")
+    for mod, name, pip in (("PIL", "Pillow", "pip install pillow"), ("numpy", "numpy", "pip install numpy")):
+        found = importlib.util.find_spec(mod) is not None
+        add(found, name, hint=pip)
+    for b in ("ffmpeg", "ffprobe"):
+        p = shutil.which(b)
+        add(p is not None, b, detail=p or "", hint="安装 ffmpeg 并加入 PATH（https://ffmpeg.org）")
+    nv = None
+    if shutil.which("node"):
+        try:
+            out = subprocess.run(["node", "-v"], capture_output=True, text=True, timeout=15).stdout.strip()
+            nv = int(re.match(r"v(\d+)", out).group(1))
+        except Exception:
+            nv = None
+    add(nv is not None and nv >= 18, f"Node {'v' + str(nv) if nv else '未安装'}", hint="需 ≥18（https://nodejs.org）")
+    pw = os.path.isfile(os.path.join(HERE, "node", "node_modules", "playwright", "package.json"))
+    add(pw, "playwright", detail="scripts/node 已安装" if pw else "缺失", hint="cd <skill>/scripts/node && npm install")
+    if pw:
+        p = subprocess.run(["node", os.path.join(HERE, "node", "doctor_browser.js")],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=120, env=_utf8_env())
+        try:
+            b = json.loads(p.stdout.strip().splitlines()[-1])
+            add(b.get("ok"), "浏览器", detail=b.get("used") or "", hint=b.get("hint", ""))
+        except Exception:
+            add(False, "浏览器", detail=(p.stdout + p.stderr).strip()[:200], hint="浏览器检测失败")
+    else:
+        add(True, "浏览器", detail="（装好 playwright 后再检测）", critical=False)
+    add(_cjk_font_ok(), "中文字体", hint="Windows 需微软雅黑；macOS PingFang；Linux 装 Noto CJK", critical=False)
+    enc = (getattr(sys.stdout, "encoding", "") or "").lower().replace("-", "")
+    add(enc == "utf8", f"控制台编码 {getattr(sys.stdout, 'encoding', '?')}",
+        detail="已自动按 UTF-8 输出" if enc != "utf8" else "", critical=False)
+    print("video-template-lite 环境自检")
+    for r in rows:
+        mark = "[ok]" if r["ok"] else "[缺]"
+        line = f"  {mark} {r['name']}"
+        if r["detail"]:
+            line += f" — {r['detail']}"
+        if not r["ok"] and r["hint"]:
+            line += f"\n       ↳ {r['hint']}"
+        print(line)
+    miss = [r["name"] for r in rows if not r["ok"] and r["critical"]]
+    print(json.dumps({"ok": not miss, "missing": miss}, ensure_ascii=False))
+    return 1 if miss else 0
 
 
 def main() -> int:
+    for stream in (sys.stdout, sys.stderr):   # GBK 控制台兜底：统一按 UTF-8 输出
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
     ap = argparse.ArgumentParser(prog="vtl", description="video-template-lite 统一入口")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("analyze", help="视频 → 模板骨架")
@@ -250,6 +356,9 @@ def main() -> int:
     p.add_argument("--spec", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--backend", choices=["html", "ffmpeg"], default="html")
+    p.add_argument("--only", help="只重渲指定场景（如 S3 或 3,S5），其余复用帧缓存（仅 html 后端）")
+    p.add_argument("--no-cache", action="store_true", help="禁用帧缓存（<out>.frames）")
+    p.add_argument("--cache-dir", help="帧缓存目录（默认 <out>.frames）")
     p.add_argument("--force", action="store_true", help="忽略布局 ERROR 强制渲染")
     p.add_argument("--skip-layout-check", action="store_true")
     p.add_argument("--keep-frames", action="store_true")
@@ -265,6 +374,8 @@ def main() -> int:
     p.add_argument("--bpm", type=float, default=108)
     p.add_argument("--style", choices=["corporate", "calm"], default="corporate")
     p.set_defaults(fn=cmd_bgm)
+    p = sub.add_parser("doctor", help="环境自检（ffmpeg/Python/Node/playwright/浏览器/中文字体）")
+    p.set_defaults(fn=cmd_doctor)
     a = ap.parse_args()
     try:
         return a.fn(a)

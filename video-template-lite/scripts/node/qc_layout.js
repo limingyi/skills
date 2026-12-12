@@ -14,7 +14,7 @@ function arg(n, d) { const i = process.argv.indexOf('--' + n); return i >= 0 ? p
 
 (async () => {
   const specPath = path.resolve(arg('spec'));
-  const spec = JSON.parse(fs.readFileSync(specPath, 'utf8'));
+  const spec = JSON.parse(fs.readFileSync(specPath, 'utf8').replace(/^\uFEFF/, ''));   // 兼容带 BOM
   const base = path.dirname(specPath);
   const core = fs.readFileSync(path.join(__dirname, '..', 'lib_html', 'vtl-core.js'), 'utf8');
   const engine = fs.readFileSync(path.join(__dirname, '..', 'lib_html', 'engine.js'), 'utf8').replace('__SPEC_JSON__', JSON.stringify(spec));
@@ -45,9 +45,9 @@ function arg(n, d) { const i = process.argv.indexOf('--' + n); return i >= 0 ? p
     }
     for (let i = 0; i < sc.items.length; i++) for (let j = i + 1; j < sc.items.length; j++) {
       const a = sc.items[i], b = sc.items[j];
-      // 设计意图重叠: VS 徽章居中压在双卡间隙(在上层)、标题/正文与副标题上下相邻
+      // 设计意图重叠: VS 徽章居中压在双卡间隙(在上层)、标题/正文与副标题上下相邻、shape 为装饰性背景(文字压卡)
       const vsBadge = (a.type === 'badge' && a.text === 'VS' && (b.type === 'screenshot' || b.type === 'image')) || (b.type === 'badge' && b.text === 'VS' && (a.type === 'screenshot' || a.type === 'image'));
-      const design = (a.type === 'title' && b.type === 'eyebrow') || (a.type === 'eyebrow' && b.type === 'title') || vsBadge || ((a.type === 'title' || a.type === 'body') && b.type === 'subtitle');
+      const design = (a.type === 'title' && b.type === 'eyebrow') || (a.type === 'eyebrow' && b.type === 'title') || vsBadge || ((a.type === 'title' || a.type === 'body') && b.type === 'subtitle') || a.type === 'shape' || b.type === 'shape';
       if (!design && VTL.overlaps(a.box, b.box, -4)) issues.push({ level: 'WARN', scene: sc.scene, el: `${a.type}×${b.type}`, msg: '元素重叠', a: a.text, b: b.text });
     }
   }

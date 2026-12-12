@@ -1,4 +1,4 @@
 node_modules/
 __pycache__/
 *.pyc
-scripts/node/package-lock.json
+# package-lock.json 有意纳入版本控制：锁定实测可用的 playwright 版本（配合本地浏览器优先链）

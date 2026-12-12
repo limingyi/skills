@@ -255,6 +255,11 @@ def sha256(path: str) -> str:
 # ---------------------------------------------------------------- 主流程
 
 def main() -> int:
+    for stream in (sys.stdout, sys.stderr):   # GBK 控制台兜底
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
     ap = argparse.ArgumentParser(description="video-template-lite 测量层")
     ap.add_argument("--video", required=True)
     ap.add_argument("--out", required=True, help="模板输出目录")

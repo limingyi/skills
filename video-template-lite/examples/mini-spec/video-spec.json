@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "canvas": { "width": 1280, "height": 720, "fps": 30 },
+  "theme": {
+    "text": { "font": "\"Microsoft YaHei\", sans-serif", "weight": 700, "color": "#FFFFFF", "titleSize": 60, "bodySize": 30 },
+    "caption": { "size": 30 }
+  },
+  "transitions": { "default": { "type": "slideleft", "duration": 0.4 } },
+  "scenes": [
+    {
+      "id": "S1", "layout": "cover-center", "duration": 2.5,
+      "background": { "gradient": ["#0B1F3A", "#123B70"] },
+      "elements": [
+        { "type": "title", "text": "轻量视频模板", "color": "#FBE055", "anim": { "type": "drop-back", "duration": 0.4 } },
+        { "type": "subtitle", "text": "视频转模板 · 换素材出片", "size": 36, "anim": { "type": "fade", "delay": 0.35, "duration": 0.3 } },
+        { "type": "badge", "text": "纯本地渲染", "shape": "tag", "anim": { "type": "pop", "delay": 0.6, "duration": 0.3 } }
+      ]
+    },
+    {
+      "id": "S2", "layout": "free", "duration": 2.5,
+      "background": { "color": "#10294F" },
+      "elements": [
+        { "type": "title", "text": "free 自由布局", "zone": [0.05, 0.06, 0.9, 0.2], "align": "left", "size": 54, "anim": { "type": "slide-right", "duration": 0.35 } },
+        { "type": "shape", "kind": "rect", "zone": [0.05, 0.32, 0.42, 0.54], "fill": "rgba(255,255,255,0.08)", "border": "#5875F7", "radius": 14, "anim": { "type": "zoom", "duration": 0.35 } },
+        { "type": "body", "text": "元素用 zone 精确排版，自动避让安全区与字幕条", "zone": [0.08, 0.38, 0.36, 0.42], "align": "left", "anim": { "type": "fade-up", "delay": 0.25, "duration": 0.3 } },
+        { "type": "bullets", "items": ["逐帧确定性渲染", "增量渲染 --only", "QC 与渲染同源几何"], "zone": [0.55, 0.34, 0.4, 0.5], "align": "left", "anim": { "type": "fade-up", "duration": 0.3, "stagger": 0.15 } }
+      ],
+      "caption": { "segments": [ { "text": "free 布局：zone 自由排版", "start": 0.3, "end": 2.2 } ] }
+    }
+  ]
+}

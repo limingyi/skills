@@ -88,6 +88,7 @@ const LAYOUTS = {
   'cover-center':          { title: [0.06, 0.18, 0.88, 0.28], subtitle: [0.06, 0.52, 0.88, 0.16], zone: [0.30, 0.74, 0.40, 0.18], align: 'center', titleSize: 70 },
   'bullets-center':        { title: [0.04, 0, 0.92, 0.18], zone: [0.10, 0.26, 0.80, 0.68], align: 'center', titleSize: 52 },
   'end-reveal':            { title: [0, 0.10, 1, 0.18], zone: [0.10, 0.40, 0.80, 0.26], align: 'center', titleSize: 42 },
+  'free':                  {},   // 自由布局: 每个元素必须带 zone:[x,y,w,h]（相对可用区比例）；也支持任意布局的元素级 zone 覆盖
 };
 const SA = VTL.safeArea(W, H, T);
 function captionBandH(scene) {
@@ -104,6 +105,7 @@ function relZone(b, usable) { return { x: Math.round(usable.x + b[0] * usable.w)
 function rel2px(b) { return { x: Math.round(b[0] * W), y: Math.round(b[1] * H), w: Math.round(b[2] * W), h: Math.round(b[3] * H) }; }
 function elementBox(el, L, shotsIndex, shotsCount, scene) {
   const U = zoneRect(L, scene);
+  if (el.zone) return relZone(el.zone, U);   // 元素级 zone 覆盖（free 布局必填）：按 zone 精确放置，跳过自动调整
   let box;
   if (el.type === 'screenshot' || el.type === 'image') {
     if (L.duo && shotsCount >= 2) { const z = relZone(L.zone, U); const gut = Math.round(W * T.gutter); const half = (z.w - gut) / 2; const i = Math.min(shotsIndex, 1); box = { x: z.x + i * (half + gut), y: z.y, w: half, h: z.h }; }
@@ -177,6 +179,26 @@ function drawBadge(c, el, box, v) {
   });
 }
 
+function drawShape(c, el, box, v) {   // v1.1: shape 补上实际绘制（此前仅有占位类型不渲染）
+  withTransform(c, box, v, () => {
+    const kind = el.kind || 'rect';
+    if (kind === 'line') {
+      const th = el.thickness || Math.max(3, Math.min(box.h, 8));
+      const y = box.y + box.h / 2 - th / 2;
+      c.fillStyle = el.fill || el.color || T.text.color;
+      rr(c, box.x, y, box.w, th, el.radius != null ? el.radius : th / 2); c.fill();
+    } else if (kind === 'ellipse') {
+      c.beginPath(); c.ellipse(box.x + box.w / 2, box.y + box.h / 2, box.w / 2, box.h / 2, 0, 0, Math.PI * 2);
+      if (el.fill) { c.fillStyle = el.fill; c.fill(); }
+      if (el.border) { c.lineWidth = el.borderWidth || 3; c.strokeStyle = el.border; c.stroke(); }
+    } else {
+      const r = el.radius != null ? el.radius : 10;
+      if (el.fill) { c.fillStyle = el.fill; rr(c, box.x, box.y, box.w, box.h, r); c.fill(); }
+      if (el.border) { c.lineWidth = el.borderWidth || 3; c.strokeStyle = el.border; rr(c, box.x + 1.5, box.y + 1.5, box.w - 3, box.h - 3, Math.max(2, r - 1)); c.stroke(); }
+    }
+  });
+}
+
 /* ---------- 字幕: 无原片字幕时默认白字深色描边；样式继承 theme.caption ----------
  * 支持 caption.text（整场一段）或 caption.segments[{text,start,end}]（分段，与旁白对齐）。 */
 function drawCaption(c, cap, tl, sceneDur) {
@@ -244,6 +266,7 @@ function drawScene(c, si, tl) {
     if (v.alpha <= 0.001) continue;
     if (isShot) drawShot(c, IMG[el.src], box, el, v);
     else if (el.type === 'badge') drawBadge(c, el, box, v);
+    else if (el.type === 'shape') drawShape(c, el, box, v);
     else if (el.type === 'endcard') {
       withTransform(c, box, v, () => {
         c.shadowColor = 'rgba(0,0,0,0.25)'; c.shadowBlur = 14; c.shadowOffsetY = 9; c.fillStyle = el.bg || '#FFF9E8'; rr(c, box.x, box.y, box.w, box.h, 22); c.fill();
@@ -254,9 +277,11 @@ function drawScene(c, si, tl) {
     } else if (['title', 'eyebrow', 'subtitle', 'body'].includes(el.type)) {
       let b = box;
       const eyebrowH = Math.round(H * 0.05);
-      if (el.type === 'eyebrow') b = { x: SA.x, y: SA.y, w: SA.w, h: eyebrowH };
-      else if (el.type === 'subtitle') b = { x: box.x, y: box.y + box.h + Math.round(H * 0.015), w: box.w, h: Math.round(H * 0.10) };
-      else if (hasEyebrow) b = { x: box.x, y: box.y + eyebrowH + Math.round(H * 0.01), w: box.w, h: Math.max(box.h - eyebrowH - Math.round(H * 0.01), Math.round((L.titleSize || T.text.titleSize) * 1.5)) };
+      if (!el.zone) {   // 带 zone 的元素精确放置，跳过 eyebrow/subtitle 自动调整
+        if (el.type === 'eyebrow') b = { x: SA.x, y: SA.y, w: SA.w, h: eyebrowH };
+        else if (el.type === 'subtitle') b = { x: box.x, y: box.y + box.h + Math.round(H * 0.015), w: box.w, h: Math.round(H * 0.10) };
+        else if (hasEyebrow) b = { x: box.x, y: box.y + eyebrowH + Math.round(H * 0.01), w: box.w, h: Math.max(box.h - eyebrowH - Math.round(H * 0.01), Math.round((L.titleSize || T.text.titleSize) * 1.5)) };
+      }
       const sz = el.size || (el.type === 'eyebrow' ? Math.round(T.text.bodySize * 0.8) : L.titleSize || T.text.titleSize);
       const padY = el.type === 'eyebrow' ? Math.round(sz * 0.12) : Math.round(sz * 0.3);
       drawText(c, el.text, b, { size: sz, color: el.color || T.text.color, stroke: el.stroke || null, strokeWidth: 0.1, shadow: el.shadow || null, align: el.align || L.align, valign: 'middle', emphasisColor: el.emphasisColor, padY }, v);
@@ -269,9 +294,10 @@ function drawScene(c, si, tl) {
         if (vv.alpha <= 0.001) return;
         const rb = { x: box.x, y: Math.round(box.y + i * rowH), w: box.w, h: Math.round(rowH) };
         const sz = el.size || T.text.bodySize;
+        const bAlign = el.align || L.align || 'center';   // free 布局 L.align 缺省 → 居中
         // bullet 点
         const dot = { x: rb.x, y: rb.y + rb.h / 2 - sz * 0.12, w: sz * 0.24, h: sz * 0.24 };
-        if (L.align !== 'center') { withTransform(c, dot, vv, () => { c.fillStyle = el.bulletColor || el.color || T.text.color; c.beginPath(); c.arc(dot.x + dot.w / 2, dot.y + dot.h / 2, dot.w / 2, 0, Math.PI * 2); c.fill(); }); drawText(c, t, { x: rb.x + sz * 0.5, y: rb.y, w: rb.w - sz * 0.5, h: rb.h }, { size: sz, color: el.color || T.text.color, align: 'left' }, vv); }
+        if (bAlign !== 'center') { withTransform(c, dot, vv, () => { c.fillStyle = el.bulletColor || el.color || T.text.color; c.beginPath(); c.arc(dot.x + dot.w / 2, dot.y + dot.h / 2, dot.w / 2, 0, Math.PI * 2); c.fill(); }); drawText(c, t, { x: rb.x + sz * 0.5, y: rb.y, w: rb.w - sz * 0.5, h: rb.h }, { size: sz, color: el.color || T.text.color, align: 'left' }, vv); }
         else drawText(c, t, rb, { size: sz, color: el.color || T.text.color, align: 'center' }, vv);
       });
     }
@@ -326,9 +352,11 @@ window.ready = false;
         const isShot = el.type === 'screenshot' || el.type === 'image';
         let box = elementBox(el, L, isShot ? k++ : 0, shotCount, s);
         const eyebrowH = Math.round(H * 0.05);
-        if (el.type === 'eyebrow') box = { x: SA.x, y: SA.y, w: SA.w, h: eyebrowH };
-        else if (el.type === 'subtitle') box = { x: box.x, y: box.y + box.h + Math.round(H * 0.015), w: box.w, h: Math.round(H * 0.10) };
-        else if (['title','body'].includes(el.type) && hasEyebrow) box = { x: box.x, y: box.y + eyebrowH + Math.round(H * 0.01), w: box.w, h: Math.max(box.h - eyebrowH - Math.round(H * 0.01), Math.round(L.titleSize * 1.5)) };   // 标题区保证 ≥1.5 倍字号高
+        if (!el.zone) {   // 与 drawScene 同源: zone 元素跳过自动调整
+          if (el.type === 'eyebrow') box = { x: SA.x, y: SA.y, w: SA.w, h: eyebrowH };
+          else if (el.type === 'subtitle') box = { x: box.x, y: box.y + box.h + Math.round(H * 0.015), w: box.w, h: Math.round(H * 0.10) };
+          else if (['title','body'].includes(el.type) && hasEyebrow) box = { x: box.x, y: box.y + eyebrowH + Math.round(H * 0.01), w: box.w, h: Math.max(box.h - eyebrowH - Math.round(H * 0.01), Math.round((L.titleSize || T.text.titleSize) * 1.5)) };   // 标题区保证 ≥1.5 倍字号高
+        }
         let fit = null, truncated = false, autoShrunk = false;
         if (el.text != null && el.type !== 'badge') {
           const size0 = el.size || (el.type === 'eyebrow' ? Math.round(T.text.bodySize * 0.8) : L.titleSize || T.text.titleSize);

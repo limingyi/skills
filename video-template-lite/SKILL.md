@@ -47,10 +47,12 @@ node node/qc_layout.js --spec <spec.json>       # 几何：越界/截断/重叠/
 ### 步骤 4：渲染
 
 ```bash
-python vtl.py render --spec <spec.json> --out <out.mp4> [--backend html|ffmpeg]
+python vtl.py render --spec <spec.json> --out <out.mp4> [--backend html|ffmpeg] [--only S3,S5]
 ```
 
 默认 `html` 后端（Canvas 逐帧确定性渲染，动效完整）；`ffmpeg` 后端仅用于快速预览。`render` 自动先跑 validate + layout 质检。
+
+**增量渲染**：html 后端带帧缓存 `<out>.frames/`。只改部分场景后加 `--only S3`（场景 id 或序号），只重截这些场景的帧（含其后转场帧），其余复用缓存——长片换文案秒级出片。素材文件内容变化、fps/画布/engine 变更自动失效缓存；`--only` 范围外有变更的场景会提示保留旧帧。
 
 ### 步骤 5：成片质检
 
@@ -71,12 +73,13 @@ python vtl.py qc --video <out.mp4> --spec <spec.json> --out-dir <qc-dir>
 | 旁白 | `scenes[N].narration.file` + `duration` ≥ 旁白时长 + 0.5s |
 | 字幕 | `scenes[N].caption.segments[].text/start/end` |
 | BGM | `bgm.file`（旁白处自动闪避） |
+| 只重渲某场景 | `render --only <场景id>`（其余复用缓存帧，秒级） |
 
-旁白可用 TTS 生成；无正版 BGM 时 `python vtl.py bgm --out bgm.mp3 --duration 90` 生成占位。
+旁白 TTS 配方（音色/语速/裁剪静音/字幕对齐）见 [references/tts-recipe.md](references/tts-recipe.md)；无正版 BGM 时 `python vtl.py bgm --out bgm.mp3 --duration 90` 生成占位。
 
 ## 环境要求
 
-ffmpeg/ffprobe（PATH 中）、Python 3.10+ 含 Pillow/numpy、Node 18+、浏览器（系统 Chrome → Edge → Playwright 缓存 → 自动下载）。首次使用在 `scripts/node/` 执行 `npm install` 安装 playwright。
+ffmpeg/ffprobe（PATH 中）、Python 3.10+ 含 Pillow/numpy、Node 18+、浏览器（系统 Chrome → Edge → Playwright 缓存 → 自动下载）。首次使用先 `python vtl.py doctor` 一键自检；在 `scripts/node/` 执行 `npm install` 安装 playwright。GBK 控制台已自动按 UTF-8 输出，spec 文件带 BOM 也能解析。
 
 ## 决策树
 
@@ -88,9 +91,14 @@ ffmpeg/ffprobe（PATH 中）、Python 3.10+ 含 Pillow/numpy、Node 18+、浏览
 | qc_layout 报文字截断 | 缩短文案、放大该区、或换布局；不要靠 `--force` 绕过 |
 | 标题被自动缩号过多（INFO） | 该布局区域太小，缩短标题或增大布局 zone |
 | BGM 与旁白混合无法分离 | 用 `assets/bgm-reference.m4a` 试听后自选纯 BGM |
+| 原片版式 7 种预设装不下 | 用 `free` 布局：元素逐个带 `zone:[x,y,w,h]`（相对可用区比例），QC 与渲染同源约束 |
+| 需要路径动画/3D/粒子/口播对口型/实拍重建 | 本技能明确不支持（闭集词表），告知用户边界并建议 openmotion 系列技能 |
+| 改了文案要重渲很慢 | `render --only <场景id>` 增量渲染，其余场景复用缓存帧 |
 
 ## 参考
 
 - [references/analysis-checklist.md](references/analysis-checklist.md)：视频转模板必采集字段清单（动画/主题/字幕/音频）
 - [references/spec-schema.md](references/spec-schema.md)：video-spec.json 完整契约与动画闭集
 - [references/layout-rules.md](references/layout-rules.md)：布局安全规则（安全区/字幕条/padding/缩字策略）
+- [references/tts-recipe.md](references/tts-recipe.md)：旁白 TTS 配方（edge-tts 音色/语速/静音裁剪/字幕对齐）
+- [examples/mini-spec/](examples/mini-spec/)：可运行的最小示例（含 free 布局与 shape 元素 + 渲染预览帧）

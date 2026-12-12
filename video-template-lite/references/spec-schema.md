@@ -36,7 +36,7 @@
 }
 ```
 
-## 布局闭集（7）
+## 布局闭集（7 预设 + free）
 
 | layout | 区域划分（安全区内相对比例） | 适用 |
 |---|---|---|
@@ -47,12 +47,17 @@
 | `cover-center` | 大标题居中 + 副标题 | 封面 |
 | `bullets-center` | 标题上 / 要点列表 | 要点页 |
 | `end-reveal` | 标题上 / 结尾卡居中 | 结尾 |
+| `free` | 无预设区域：每个元素必须带 `zone`，逐元素自由排版 | 原片版式不规则时 |
+
+**元素级 zone 覆盖**：任意布局下元素均可带 `zone: [x, y, w, h]`（相对可用区的 0..1 比例），按 zone 精确放置并跳过 eyebrow/subtitle 自动调整。`validate` 强制：free 布局元素必须带 zone；zone 值须在 0..1。
 
 有字幕时，所有布局自动在底部预留字幕条（`caption.size × lineHeight × maxLines + bottomOffset`），元素不得进入。
 
 ## 元素类型（10）
 
 `title` `eyebrow`（标题上方小字） `subtitle` `body` `bullets`（`items[]` 或 `text[]`） `screenshot` `image` `badge`（`shape: pill|tag`，`tiltDeg`） `endcard` `shape`
+
+`shape` 装饰性图形（v1.1 起实际绘制）：`kind: rect|ellipse|line`（默认 rect）、`fill`、`border`/`borderWidth`、`radius`（line 为 `thickness`）。至少给 fill/border/color 之一，否则不可见；QC 不对 shape 做重叠检查（视为背景层）。
 
 ## 动画闭集
 
@@ -87,3 +92,12 @@
 - 所有 `src` / `narration.file` / `bgm.file` 必须存在
 - `caption.segments` 必须有 `text/start/end` 且 `end > start`
 - 场景 `duration` 建议 ≥ 旁白时长 + 0.5s
+- 元素 `zone`（如有）须为 4 个 0..1 数字；`free` 布局每个元素必须带 zone
+
+## 渲染命令
+
+```bash
+python vtl.py render --spec video-spec.json --out out.mp4 [--only S3,S5]
+```
+
+`--only`：只重截指定场景的帧（含其后转场帧），其余场景复用 `<out>.frames/` 帧缓存；场景/素材/engine 任一变化会自动失效对应缓存。

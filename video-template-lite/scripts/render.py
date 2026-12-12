@@ -141,7 +141,22 @@ def load_shot(src: str, maxw: int, maxh: int, radius: int, border: str | None,
 
 # ---------------------------------------------------------------- 布局（1280x720 闭集）
 
-def layout_boxes(layout: str) -> dict:
+def zone_px(z, cw=1280, ch=720):
+    """元素 zone [x,y,w,h]（相对可用区 0..1）→ 像素盒 (x0,y0,x1,y1)。可用区按安全区比例近似（预览后端不扣字幕条）。"""
+    ux0, uy0, ux1, uy1 = int(cw * 0.06), int(ch * 0.07), int(cw * 0.94), int(ch * 0.93)
+    return (int(ux0 + z[0] * (ux1 - ux0)), int(uy0 + z[1] * (uy1 - uy0)),
+            int(ux0 + (z[0] + z[2]) * (ux1 - ux0)), int(uy0 + (z[1] + z[3]) * (uy1 - uy0)))
+
+
+def make_gradient_png(path, colors, w, h):
+    """线性渐变背景 PNG（预览近似：水平渐变；engine 为对角渐变）。"""
+    cols = [tuple(int(c.lstrip('#')[j:j + 2], 16) for j in (0, 2, 4)) for c in colors]
+    grad = Image.new("RGB", (len(cols), 1))
+    grad.putdata(cols)
+    grad.resize((w, h), Image.BILINEAR).save(path)
+
+
+def layout_boxes(layout: str, scene: dict | None = None, cw: int = 1280, ch: int = 720) -> dict:
     L = {
         "title-top-shot-center": {"title": (0, 40, 1280, 132), "zone": (95, 178, 1185, 700),
                                   "align": "center", "titleSize": 62},
@@ -154,7 +169,21 @@ def layout_boxes(layout: str) -> dict:
                                   "align": "center", "titleSize": 62},
         "end-reveal": {"title": (0, 150, 1280, 260), "zone": (200, 270, 1080, 450),
                        "align": "center", "titleSize": 46},
+        # v1.1 补齐：此前缺 cover-center/bullets-center 会 KeyError；像素盒按 engine 比例换算
+        "cover-center": {"title": (145, 162, 1137, 336), "zone": (415, 508, 866, 620),
+                         "align": "center", "titleSize": 70},
+        "bullets-center": {"title": (122, 50, 1158, 162), "zone": (190, 211, 1090, 632),
+                           "align": "center", "titleSize": 52},
     }
+    if layout == "free":
+        # 自由布局: 标题/截图盒取第一个带 zone 的对应元素；其余元素在各自循环里按 el.zone 放置
+        tzone = next((e["zone"] for e in (scene or {}).get("elements", [])
+                      if e.get("type") == "title" and e.get("zone")), None)
+        szone = next((e["zone"] for e in (scene or {}).get("elements", [])
+                      if e.get("type") in ("screenshot", "image") and e.get("zone")), None)
+        return {"title": zone_px(tzone, cw, ch) if tzone else (int(cw * 0.06), int(ch * 0.07), int(cw * 0.94), int(ch * 0.21)),
+                "zone": zone_px(szone, cw, ch) if szone else (int(cw * 0.06), int(ch * 0.27), int(cw * 0.94), int(ch * 0.93)),
+                "align": "center", "titleSize": 56, "free": True}
     return L[layout]
 
 
@@ -244,8 +273,8 @@ def overlay_chain(el, png_path, box_xy, base_label, idx, dur):
 
 def render_scene(spec, scene, out_mp4, tmpdir) -> None:
     dur = float(scene["duration"])
-    boxes = layout_boxes(scene["layout"])
     cw, ch = spec["canvas"]["width"], spec["canvas"]["height"]
+    boxes = layout_boxes(scene["layout"], scene, cw, ch)
 
     inputs = ["/dev/null"]  # 占位替换
     inputs = []
@@ -253,9 +282,18 @@ def render_scene(spec, scene, out_mp4, tmpdir) -> None:
     cur = "[bg]"
     label_i = 0
 
-    # 背景
-    bg = os.path.join(scene["_base"], scene["background"]["src"])
-    inputs += ["-loop", "1", "-t", f"{dur:.3f}", "-i", os.path.abspath(bg)]
+    # 背景（v1.1: 支持 color/gradient，此前假设必有 src）
+    bgd = scene.get("background") or {}
+    if bgd.get("src"):
+        bg = os.path.join(scene["_base"], bgd["src"])
+        inputs += ["-loop", "1", "-t", f"{dur:.3f}", "-i", os.path.abspath(bg)]
+    elif bgd.get("gradient"):
+        gpath = os.path.join(tmpdir, "bg-gradient.png")
+        make_gradient_png(gpath, bgd["gradient"], cw, ch)
+        inputs += ["-loop", "1", "-t", f"{dur:.3f}", "-i", gpath]
+    else:
+        col = "0x" + (bgd.get("color") or "#EEEEEE").lstrip("#")
+        inputs += ["-f", "lavfi", "-t", f"{dur:.3f}", "-i", f"color=c={col}:s={cw}x{ch}:r={FPS}"]
     chains.append(f"[{label_i}:v]scale={cw}:{ch},setsar=1,format=rgba,settb=AVTB[bg]")
     cur = "bg"
     label_i += 1
@@ -280,7 +318,10 @@ def render_scene(spec, scene, out_mp4, tmpdir) -> None:
         positions = [(zx0, zy0, zx1, zy1)] * len(shots)
 
     for k, el in enumerate(shots):
-        bx0, by0, bx1, by1 = positions[k] if k < len(positions) else positions[-1]
+        if el.get("zone"):   # v1.1: 元素级 zone 精确放置
+            bx0, by0, bx1, by1 = zone_px(el["zone"], cw, ch)
+        else:
+            bx0, by0, bx1, by1 = positions[k] if k < len(positions) else positions[-1]
         maxw, maxh = bx1 - bx0 - 8, by1 - by0 - 8
         png, w, h = load_shot(os.path.join(scene["_base"], el["src"]), maxw, maxh,
                               el.get("frame", {}).get("radius", 14),
@@ -311,7 +352,10 @@ def render_scene(spec, scene, out_mp4, tmpdir) -> None:
         px = os.path.join(tmpdir, f"b{len(inputs)}_{k}.png")
         png.save(px)
         pw, ph = png.size
-        if el.get("shape") == "pill" and el.get("text") == "VS" and boxes.get("badgeCenter"):
+        if el.get("zone"):   # v1.1: 元素级 zone 居中放置
+            zx0, zy0, zx1, zy1 = zone_px(el["zone"], cw, ch)
+            ox, oy = zx0 + (zx1 - zx0 - pw) // 2, zy0 + (zy1 - zy0 - ph) // 2
+        elif el.get("shape") == "pill" and el.get("text") == "VS" and boxes.get("badgeCenter"):
             cx, cy = boxes["badgeCenter"]
             ox, oy = cx - pw // 2, cy - ph // 2
         elif el["type"] == "endcard":
@@ -331,7 +375,9 @@ def render_scene(spec, scene, out_mp4, tmpdir) -> None:
     for el in scene.get("elements", []):
         if el["type"] in ("title", "eyebrow", "subtitle"):
             el = dict(el)
-            if el["type"] == "eyebrow":
+            if el.get("zone"):   # v1.1: 元素级 zone 精确放置
+                tb = zone_px(el["zone"], cw, ch)
+            elif el["type"] == "eyebrow":
                 el["size"] = el.get("size", 28)
                 tb = (0, 26, cw, 66)
             elif el["type"] == "subtitle":
@@ -442,12 +488,17 @@ def mix_audio(spec, starts, total, out_video) -> None:
 # ---------------------------------------------------------------- 主流程
 
 def main() -> int:
+    for stream in (sys.stdout, sys.stderr):   # GBK 控制台兜底
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
     ap = argparse.ArgumentParser(description="video-template-lite 渲染引擎")
     ap.add_argument("--spec", required=True, help="video-spec.json")
     ap.add_argument("--out", required=True, help="输出 mp4")
     args = ap.parse_args()
 
-    with open(args.spec, encoding="utf-8") as fp:
+    with open(args.spec, encoding="utf-8-sig") as fp:
         spec = json.load(fp)
     base = os.path.dirname(os.path.abspath(args.spec))
     spec["_base"] = base

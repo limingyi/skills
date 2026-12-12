@@ -116,6 +116,11 @@ def write_wav(path: str, mono: np.ndarray) -> None:
 
 
 def main() -> int:
+    for stream in (sys.stdout, sys.stderr):   # GBK 控制台兜底
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
     ap = argparse.ArgumentParser(description="生成占位 BGM")
     ap.add_argument("--duration", type=float, default=90.0, help="秒")
     ap.add_argument("--bpm", type=float, default=108.0)
