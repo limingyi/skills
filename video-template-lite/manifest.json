@@ -1,0 +1,8 @@
+{
+  "name": "轻量视频模板",
+  "normalizedName": "video-template-lite",
+  "category": "视频剪辑",
+  "description": "PPT风格产品介绍视频↔模板双向转换：从视频提取背景/配色/文字样式/动画/转场/字幕/音频生成模板，换截图+文案+旁白一键渲染成片。纯本地（ffmpeg+浏览器），含契约校验、布局质检、成片质检。",
+  "private": 0,
+  "dependencies": []
+}

@@ -1,0 +1,280 @@
+#!/usr/bin/env python
+"""vtl.py — video-template-lite 统一入口。
+
+  analyze  视频 → 模板骨架（测量层；版式/文案由 Agent 读 frames/ 回填）
+  validate 校验 video-spec.json / template.json 契约
+  layout   布局质检（溢出/截断/重叠/越安全区/字幕遮挡）
+  render   模板 + 素材 → 视频（--backend html|ffmpeg）
+  qc       成片质检（时长漂移/静音尾/削波 + 抽帧 contact sheet）
+  bgm      生成占位 BGM
+
+通用: --json 输出结构化结果；退出码 0 成功 / 1 环境或输入错误 / 2 契约错误。
+工作目录: 任意；所有路径参数相对当前目录解析。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+LAYOUTS = {"title-top-shot-center", "versus-duo", "title-left-shot-right", "title-top-card-center",
+           "cover-center", "bullets-center", "end-reveal"}
+ELEMENT_TYPES = {"title", "eyebrow", "subtitle", "body", "bullets", "screenshot", "image",
+                 "badge", "endcard", "shape"}
+ENTRANCES = {"fade", "fade-up", "fade-down", "slide-left", "slide-right", "slide-up", "drop-back", "pop",
+             "zoom", "zoom-out", "bounce", "elastic", "spin", "flip", "wipe", "blur", "typewriter", "zoom-in", "kenburns"}
+EXITS = {"none", "fade", "fade-up", "fade-down", "slide-left", "slide-right", "slide-up", "shrink", "zoom", "blur"}
+EMPHASIS = {"pulse", "pulse-lg", "wiggle", "shake", "glow", "highlight", "underline", "color-pop", "bounce", "ring"}
+TRANSITIONS = {"cut", "fade", "slideleft", "slideright", "slideup", "slidedown", "circleopen", "circleclose",
+               "wipeleft", "wiperight", "wipeup", "wipedown", "zoomin", "zoomout", "blur", "flip", "pushleft", "diag"}
+
+
+def load_json(path: str) -> dict:
+    with open(path, encoding="utf-8") as fp:
+        return json.load(fp)
+
+
+def cmd_analyze(a) -> int:
+    cmd = [sys.executable, os.path.join(HERE, "analyze.py"), "--video", a.video, "--out", a.out,
+           "--canvas", a.canvas, "--fps", str(a.fps), "--threshold", str(a.threshold)]
+    if a.scenes:
+        cmd += ["--scenes", a.scenes]
+    if a.crop:
+        cmd += ["--crop", a.crop]
+    if a.skip_transitions:
+        cmd += ["--skip-transitions"]
+    return subprocess.call(cmd)
+
+
+def _check_anim(issues, where, anim, allowed, dur_max):
+    if not anim:
+        return
+    t = anim.get("type")
+    if t not in allowed:
+        issues.append(f"{where}: 未知动画 '{t}'（允许: {', '.join(sorted(allowed))}）")
+    d = anim.get("duration")
+    if d is not None and t not in ("zoom-in", "kenburns") and float(d) > dur_max + 1e-6:
+        issues.append(f"{where}: 入场时长 {d}s 超过上限 {dur_max}s")
+
+
+def validate_spec(spec: dict, base: str) -> tuple[list[str], list[str]]:
+    errors, warns = [], []
+    canvas = spec.get("canvas") or {}
+    if not (canvas.get("width") and canvas.get("height") and canvas.get("fps")):
+        errors.append("canvas: 缺少 width/height/fps")
+    scenes = spec.get("scenes") or []
+    if not scenes:
+        errors.append("scenes: 为空")
+    for i, s in enumerate(scenes, 1):
+        w = f"scene[{i}]"
+        if s.get("layout") not in LAYOUTS:
+            errors.append(f"{w}: layout '{s.get('layout')}' 不在闭集")
+        try:
+            if float(s.get("duration", 0)) <= 0:
+                errors.append(f"{w}: duration 必须 > 0")
+        except (TypeError, ValueError):
+            errors.append(f"{w}: duration 非数字")
+        bg = s.get("background") or {}
+        if bg.get("src") and not os.path.isfile(os.path.join(base, bg["src"])):
+            errors.append(f"{w}: 背景图不存在 {bg['src']}")
+        for j, e in enumerate(s.get("elements") or [], 1):
+            ew = f"{w}.elements[{j}]"
+            if e.get("type") not in ELEMENT_TYPES:
+                errors.append(f"{ew}: type '{e.get('type')}' 不在闭集")
+            if e.get("type") in ("screenshot", "image") and not e.get("src"):
+                errors.append(f"{ew}: screenshot/image 缺少 src")
+            if e.get("src") and e.get("type") in ("screenshot", "image") and not os.path.isfile(os.path.join(base, e["src"])):
+                errors.append(f"{ew}: 图片不存在 {e['src']}")
+            if e.get("type") in ("title", "eyebrow", "subtitle", "body", "badge", "endcard") and not e.get("text"):
+                errors.append(f"{ew}: 缺少 text")
+            _check_anim(errors, ew + ".anim", e.get("anim"), ENTRANCES, 0.45)
+            _check_anim(errors, ew + ".exit", e.get("exit"), EXITS, 0.6)
+            em = e.get("emphasis")
+            if em and em.get("type") not in EMPHASIS:
+                errors.append(f"{ew}.emphasis: 未知类型 '{em.get('type')}'")
+        nar = s.get("narration") or {}
+        if nar.get("file") and not os.path.isfile(os.path.join(base, nar["file"])):
+            errors.append(f"{w}: 旁白音频不存在 {nar['file']}")
+        cap = s.get("caption")
+        if cap and not (cap.get("text") or cap.get("segments")):
+            warns.append(f"{w}: caption 无 text/segments 将不渲染")
+        for k, seg in enumerate((cap or {}).get("segments") or [], 1):
+            if not seg.get("text"):
+                errors.append(f"{w}.caption.segments[{k}] 缺少 text")
+            if seg.get("start") is None or seg.get("end") is None:
+                errors.append(f"{w}.caption.segments[{k}] 需要 start/end")
+            elif float(seg["end"]) <= float(seg["start"]):
+                errors.append(f"{w}.caption.segments[{k}] end 必须大于 start")
+    tr = spec.get("transitions") or {}
+    if tr.get("default", {}).get("type", "fade") not in TRANSITIONS:
+        errors.append("transitions.default.type 不在闭集")
+    for k, v in (tr.get("overrides") or {}).items():
+        if v.get("type") not in TRANSITIONS:
+            errors.append(f"transitions.overrides[{k}].type '{v.get('type')}' 不在闭集")
+        if not (0 < float(v.get("duration", 0.4)) <= 2.0):
+            warns.append(f"transitions.overrides[{k}].duration 建议在 (0, 2.0]")
+    bgm = spec.get("bgm") or {}
+    if bgm.get("file") and not os.path.isfile(os.path.join(base, bgm["file"])):
+        errors.append(f"bgm.file 不存在 {bgm['file']}")
+    for i in range(len(scenes) - 1):
+        ov = (tr.get("overrides") or {}).get(str(i), tr.get("default", {"duration": 0.4}))
+        if float(ov.get("duration", 0)) > float(scenes[i]["duration"]):
+            errors.append(f"transitions[{i}]: 转场时长超过场景 {i + 1} 时长")
+    if len(spec.get("scenes", [])) > 30:
+        warns.append("场景数 > 30，建议拆分")
+    if not bgm.get("file") and not any((s.get("narration") or {}).get("file") for s in scenes):
+        warns.append("无 BGM 也无旁白，成片将静音")
+    return errors, warns
+
+
+def cmd_validate(a) -> int:
+    spec = load_json(a.spec)
+    errors, warns = validate_spec(spec, os.path.dirname(os.path.abspath(a.spec)))
+    out = {"ok": not errors, "errors": errors, "warnings": warns}
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+    return 2 if errors else 0
+
+
+def cmd_layout(a) -> int:
+    cmd = ["node", os.path.join(HERE, "node", "qc_layout.js"), "--spec", a.spec]
+    if a.out:
+        cmd += ["--out", a.out]
+    return subprocess.call(cmd)
+
+
+def cmd_render(a) -> int:
+    spec = load_json(a.spec)
+    errors, warns = validate_spec(spec, os.path.dirname(os.path.abspath(a.spec)))
+    if errors:
+        print(json.dumps({"ok": False, "errors": errors, "warnings": warns}, ensure_ascii=False, indent=2))
+        return 2
+    if warns:
+        for w in warns:
+            print(f"[warn] {w}")
+    if a.backend == "html" and not a.skip_layout_check:
+        rc = subprocess.call(["node", os.path.join(HERE, "node", "qc_layout.js"), "--spec", a.spec])
+        if rc == 1 and not a.force:
+            print("[render] 布局质检存在 ERROR，已中止；加 --force 可强制渲染", file=sys.stderr)
+            return 2
+    script = "render_html.py" if a.backend == "html" else "render.py"
+    cmd = [sys.executable, os.path.join(HERE, script), "--spec", a.spec, "--out", a.out]
+    if a.backend == "html" and a.keep_frames:
+        cmd.append("--keep-frames")
+    return subprocess.call(cmd)
+
+
+def cmd_qc(a) -> int:
+    import render as ff  # 复用 ffprobe_dur
+    v = a.video
+    if not os.path.isfile(v):
+        print(f"视频不存在: {v}", file=sys.stderr)
+        return 1
+    issues = []
+    dur = ff.ffprobe_dur(v)
+    expected = None
+    if a.spec:
+        spec = load_json(a.spec)
+        scenes = spec["scenes"]
+        tr = spec.get("transitions", {})
+        d = tr.get("default", {"duration": 0.4})
+        total, starts = 0.0, [0.0]
+        for i in range(len(scenes) - 1):
+            ov = (tr.get("overrides") or {}).get(str(i), d)
+            starts.append(starts[i] + float(scenes[i]["duration"]) - float(ov["duration"]))
+        expected = starts[-1] + float(scenes[-1]["duration"])
+        if abs(dur - expected) > 0.5:
+            issues.append(f"时长漂移 {dur:.2f}s vs 预期 {expected:.2f}s")
+    p = subprocess.run(["ffmpeg", "-hide_banner", "-i", v, "-af", "volumedetect", "-vn", "-f", "null", "-"],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+    vol = p.stderr
+    maxv = None
+    for line in vol.splitlines():
+        if "max_volume" in line:
+            try:
+                maxv = float(line.split("max_volume:")[1].split("dB")[0])
+            except ValueError:
+                pass
+    if maxv is not None and maxv > -0.5:
+        issues.append(f"音频削波风险 max_volume={maxv}dB")
+    p2 = subprocess.run(["ffmpeg", "-hide_banner", "-i", v, "-af", "silencedetect=noise=-45dB:d=2", "-f", "null", "-"],
+                        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+    import re
+    s_start = [float(x) for x in re.findall(r"silence_start: ([\d.]+)", p2.stderr)]
+    for s in s_start:
+        if dur - s > 2.0:
+            issues.append(f"结尾静音 {dur - s:.1f}s")
+    out_dir = a.out_dir or (os.path.splitext(v)[0] + "-qc")
+    os.makedirs(out_dir, exist_ok=True)
+    if expected and a.spec:
+        for i, st in enumerate(starts, 1):
+            for tag, off in (("s", 0.2), ("m", float(scenes[i - 1]["duration"]) / 2), ("e", float(scenes[i - 1]["duration"]) - 0.3)):
+                ff.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-ss", f"{st + off:.2f}", "-i", v, "-frames:v", "1", "-y",
+                        os.path.join(out_dir, f"S{i:02d}-{tag}.png")], 60)
+    result = {"ok": not issues, "duration": round(dur, 2), "expected": round(expected, 2) if expected else None,
+              "maxVolumeDb": maxv, "issues": issues, "framesDir": out_dir}
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 1 if issues else 0
+
+
+def cmd_bgm(a) -> int:
+    return subprocess.call([sys.executable, os.path.join(HERE, "gen_bgm.py"), "--duration", str(a.duration),
+                            "--bpm", str(a.bpm), "--style", a.style, "--out", a.out])
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(prog="vtl", description="video-template-lite 统一入口")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("analyze", help="视频 → 模板骨架")
+    p.add_argument("--video", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--scenes")
+    p.add_argument("--crop")
+    p.add_argument("--threshold", type=float, default=0.35)
+    p.add_argument("--canvas", default="1280x720")
+    p.add_argument("--fps", type=int, default=30)
+    p.add_argument("--skip-transitions", action="store_true")
+    p.set_defaults(fn=cmd_analyze)
+    p = sub.add_parser("validate", help="校验 spec 契约")
+    p.add_argument("--spec", required=True)
+    p.set_defaults(fn=cmd_validate)
+    p = sub.add_parser("layout", help="布局质检")
+    p.add_argument("--spec", required=True)
+    p.add_argument("--out")
+    p.set_defaults(fn=cmd_layout)
+    p = sub.add_parser("render", help="渲染成片")
+    p.add_argument("--spec", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--backend", choices=["html", "ffmpeg"], default="html")
+    p.add_argument("--force", action="store_true", help="忽略布局 ERROR 强制渲染")
+    p.add_argument("--skip-layout-check", action="store_true")
+    p.add_argument("--keep-frames", action="store_true")
+    p.set_defaults(fn=cmd_render)
+    p = sub.add_parser("qc", help="成片质检")
+    p.add_argument("--video", required=True)
+    p.add_argument("--spec")
+    p.add_argument("--out-dir")
+    p.set_defaults(fn=cmd_qc)
+    p = sub.add_parser("bgm", help="生成占位 BGM")
+    p.add_argument("--out", required=True)
+    p.add_argument("--duration", type=float, default=90)
+    p.add_argument("--bpm", type=float, default=108)
+    p.add_argument("--style", choices=["corporate", "calm"], default="corporate")
+    p.set_defaults(fn=cmd_bgm)
+    a = ap.parse_args()
+    try:
+        return a.fn(a)
+    except FileNotFoundError as e:
+        print(f"文件不存在: {e.filename}", file=sys.stderr)
+        return 1
+    except json.JSONDecodeError as e:
+        print(f"JSON 解析失败: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

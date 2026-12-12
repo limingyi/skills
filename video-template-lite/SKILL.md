@@ -1,0 +1,96 @@
+---
+name: video-template-lite
+description: 把 PPT 风格产品介绍视频转为可复用模板（提取背景/配色/文字样式/动画/转场/字幕/音频），再用新截图+文案+旁白一键渲染成片。触发词：视频转模板、模板转视频、换素材出片、PPT风格视频、产品介绍视频、视频模板。
+---
+
+# video-template-lite
+
+把"PPT 风格产品介绍视频"拆成可复用模板，再按模板批量出片。纯本地：ffmpeg + Python + 浏览器（系统 Chrome/Edge 优先，缺失才下载）。
+
+## 能力边界
+
+- **适合**：以静态版式为主的介绍片（封面/功能页/结尾），3–30 场景，动效为进入/退出/强调/转场
+- **不适合**：人物实拍、口播对口型、镜头运动；BGM 与人声的源分离（不做 Demucs）
+- 模板契约 `video-spec.json` 是唯一真相源；所有渲染/质检共用同一份几何
+
+## 技能工作流
+
+```
+视频 ──analyze──▶ 模板骨架 ──Agent 回填──▶ video-spec.json ──render──▶ 成片 ──qc──▶ 交付
+                     │                           │
+                     └ frames/ 读帧识别版式/文案    └ 换素材 = 改 spec 的 src/text/segments
+```
+
+### 步骤 1：分析（视频 → 模板）
+
+```bash
+cd <skill-root>/scripts && python vtl.py analyze --video <in.mp4> --out <template-dir> [--scenes 3.0,5.7,...] [--crop w:h:x:y]
+```
+
+脚本产出 `analyze-report.json`（场景边界、背景色/点阵、色板、文字样式探测、字幕区探测、转场类型/时长、音频切片）+ `frames/scene-NN-{start,mid,end}.png`。
+
+**Agent 必须读帧回填**（脚本不做视觉理解）：逐场景读 `frames/`，填写 [references/analysis-checklist.md](references/analysis-checklist.md) 列出的全部字段——版式、文案、元素、进入/退出/强调动画、转场、主题/文字样式/阴影/描边、字幕样式。无原片字幕时，字幕样式继承文字风格，默认白字 + 深色描边。
+
+### 步骤 2：写 spec（模板契约）
+
+按 [references/spec-schema.md](references/spec-schema.md) 编写 `video-spec.json`。动画只能用闭集内的名称（进入 18 / 退出 9 / 强调 10 / 转场 18）。
+
+### 步骤 3：校验与布局质检
+
+```bash
+python vtl.py validate --spec <spec.json>       # 契约：闭集/时长上限/文件存在
+node node/qc_layout.js --spec <spec.json>       # 几何：越界/截断/重叠/字幕遮挡（与渲染同源）
+```
+
+`validate` 退出码 2 或 `qc_layout` 有 ERROR 时必须修 spec，不得直接渲染。
+
+### 步骤 4：渲染
+
+```bash
+python vtl.py render --spec <spec.json> --out <out.mp4> [--backend html|ffmpeg]
+```
+
+默认 `html` 后端（Canvas 逐帧确定性渲染，动效完整）；`ffmpeg` 后端仅用于快速预览。`render` 自动先跑 validate + layout 质检。
+
+### 步骤 5：成片质检
+
+```bash
+python vtl.py qc --video <out.mp4> --spec <spec.json> --out-dir <qc-dir>
+```
+
+检查时长漂移（>0.5s）、削波（>-0.5dB）、结尾静音（>2s），并按场景抽首/中/尾帧。**必须目检抽帧**：字幕不遮挡主体、标题字号未被异常缩小、元素居中。
+
+## 换素材出片
+
+只改 `video-spec.json`，不碰模板结构：
+
+| 要换的 | 改哪里 |
+|---|---|
+| 截图/图片 | `scenes[N].elements[M].src`（路径相对 spec） |
+| 文案 | `elements[M].text` |
+| 旁白 | `scenes[N].narration.file` + `duration` ≥ 旁白时长 + 0.5s |
+| 字幕 | `scenes[N].caption.segments[].text/start/end` |
+| BGM | `bgm.file`（旁白处自动闪避） |
+
+旁白可用 TTS 生成；无正版 BGM 时 `python vtl.py bgm --out bgm.mp3 --duration 90` 生成占位。
+
+## 环境要求
+
+ffmpeg/ffprobe（PATH 中）、Python 3.10+ 含 Pillow/numpy、Node 18+、浏览器（系统 Chrome → Edge → Playwright 缓存 → 自动下载）。首次使用在 `scripts/node/` 执行 `npm install` 安装 playwright。
+
+## 决策树
+
+| 情况 | 处理 |
+|---|---|
+| 源视频有黑边/录屏外壳 | `analyze` 自动 cropdetect；用 `--scenes` 指定内容起止点排除外壳 |
+| 场景切分过碎/过疏 | 调 `--threshold`（0.25–0.45）或手动 `--scenes` |
+| 转场识别为 fade 但原片是滑动/圆形 | 脚本只能可靠区分 cut/fade/slide；其余由 Agent 读转场中帧后手填 |
+| qc_layout 报文字截断 | 缩短文案、放大该区、或换布局；不要靠 `--force` 绕过 |
+| 标题被自动缩号过多（INFO） | 该布局区域太小，缩短标题或增大布局 zone |
+| BGM 与旁白混合无法分离 | 用 `assets/bgm-reference.m4a` 试听后自选纯 BGM |
+
+## 参考
+
+- [references/analysis-checklist.md](references/analysis-checklist.md)：视频转模板必采集字段清单（动画/主题/字幕/音频）
+- [references/spec-schema.md](references/spec-schema.md)：video-spec.json 完整契约与动画闭集
+- [references/layout-rules.md](references/layout-rules.md)：布局安全规则（安全区/字幕条/padding/缩字策略）
