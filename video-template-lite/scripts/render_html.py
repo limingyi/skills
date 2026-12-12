@@ -5,10 +5,10 @@
       → Playwright 逐帧截屏（浏览器本地优先: 系统 Chrome → Edge → 缓存 Chromium → 下载）
       → ffmpeg 合帧 → 复用 render.py 的混音链（旁白 adelay 对齐 + BGM ducking + loudnorm）
 
-完整动效: 进入 18 / 退出 9 / 强调 10 / 转场 18 + 字幕 + 布局安全。
+完整动效: 进入 19 / 退出 10 / 强调 10 / 转场 18 + 字幕 + 布局安全。
 推荐经 vtl.py render 调用（自动先跑 validate + layout 质检）。
 
-增量渲染（v1.1）: 帧缓存目录 <out>.frames/（默认开启），带 manifest 逐场景指纹。
+增量渲染: 帧缓存目录 <out>.frames/（默认开启），带 manifest 逐场景指纹。
   只改部分场景后 `--only S3,S5` 只重截这些场景的帧（含其后的转场帧），其余复用缓存 → 大幅提速。
   素材文件内容变化（mtime/size）、engine/core 变更、fps/画布变更都会自动失效对应缓存。
   --no-cache 回退旧行为（临时目录，渲完即删，除非 --keep-frames）。

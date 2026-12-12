@@ -169,7 +169,7 @@ def layout_boxes(layout: str, scene: dict | None = None, cw: int = 1280, ch: int
                                   "align": "center", "titleSize": 62},
         "end-reveal": {"title": (0, 150, 1280, 260), "zone": (200, 270, 1080, 450),
                        "align": "center", "titleSize": 46},
-        # v1.1 补齐：此前缺 cover-center/bullets-center 会 KeyError；像素盒按 engine 比例换算
+        # 像素盒按 engine 比例换算（预览后端近似，最终以 html 后端为准）
         "cover-center": {"title": (145, 162, 1137, 336), "zone": (415, 508, 866, 620),
                          "align": "center", "titleSize": 70},
         "bullets-center": {"title": (122, 50, 1158, 162), "zone": (190, 211, 1090, 632),
@@ -282,7 +282,7 @@ def render_scene(spec, scene, out_mp4, tmpdir) -> None:
     cur = "[bg]"
     label_i = 0
 
-    # 背景（v1.1: 支持 color/gradient，此前假设必有 src）
+    # 背景：支持 src 图片 / color 纯色 / gradient 渐变（渐变为水平近似，html 后端为对角）
     bgd = scene.get("background") or {}
     if bgd.get("src"):
         bg = os.path.join(scene["_base"], bgd["src"])
@@ -318,7 +318,7 @@ def render_scene(spec, scene, out_mp4, tmpdir) -> None:
         positions = [(zx0, zy0, zx1, zy1)] * len(shots)
 
     for k, el in enumerate(shots):
-        if el.get("zone"):   # v1.1: 元素级 zone 精确放置
+        if el.get("zone"):   # 元素级 zone 精确放置
             bx0, by0, bx1, by1 = zone_px(el["zone"], cw, ch)
         else:
             bx0, by0, bx1, by1 = positions[k] if k < len(positions) else positions[-1]
@@ -352,7 +352,7 @@ def render_scene(spec, scene, out_mp4, tmpdir) -> None:
         px = os.path.join(tmpdir, f"b{len(inputs)}_{k}.png")
         png.save(px)
         pw, ph = png.size
-        if el.get("zone"):   # v1.1: 元素级 zone 居中放置
+        if el.get("zone"):   # 元素级 zone 居中放置
             zx0, zy0, zx1, zy1 = zone_px(el["zone"], cw, ch)
             ox, oy = zx0 + (zx1 - zx0 - pw) // 2, zy0 + (zy1 - zy0 - ph) // 2
         elif el.get("shape") == "pill" and el.get("text") == "VS" and boxes.get("badgeCenter"):
@@ -375,7 +375,7 @@ def render_scene(spec, scene, out_mp4, tmpdir) -> None:
     for el in scene.get("elements", []):
         if el["type"] in ("title", "eyebrow", "subtitle"):
             el = dict(el)
-            if el.get("zone"):   # v1.1: 元素级 zone 精确放置
+            if el.get("zone"):   # 元素级 zone 精确放置
                 tb = zone_px(el["zone"], cw, ch)
             elif el["type"] == "eyebrow":
                 el["size"] = el.get("size", 28)

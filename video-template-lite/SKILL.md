@@ -27,7 +27,7 @@ description: 把 PPT 风格产品介绍视频转为可复用模板（提取背�
 cd <skill-root>/scripts && python vtl.py analyze --video <in.mp4> --out <template-dir> [--scenes 3.0,5.7,...] [--crop w:h:x:y] [--no-ocr] [--ocr-frames start,mid,end]
 ```
 
-脚本产出 `analyze-report.json`（场景边界、背景色/点阵、色板、文字样式探测、字幕区探测、转场类型/时长、音频切片）+ `frames/scene-NN-{start,mid,end}.png`。v1.2 起自动化增强：
+脚本产出 `analyze-report.json`（场景边界、背景色/点阵、色板、文字样式探测、字幕区探测、转场类型/时长、音频切片）+ `frames/scene-NN-{start,mid,end}.png`。自动化增强：
 
 - **本地 OCR 回填文案**：已装 `rapidocr-onnxruntime` 时自动识别 frames/ 中的文案写入 `scenes[N].ocr`（text/score/box/ratio，多帧去重合并、按阅读顺序排序）；未装自动跳过并提示 `pip install rapidocr-onnxruntime`
 - **入场方向推断**：`scenes[N].entrance.guess`（slide-left/right/up/fade-or-pop，帧差+位移搜索的非确定性推断，Agent 读帧确认）
@@ -37,7 +37,7 @@ cd <skill-root>/scripts && python vtl.py analyze --video <in.mp4> --out <templat
 
 ### 步骤 2：写 spec（模板契约）
 
-按 [references/spec-schema.md](references/spec-schema.md) 编写 `video-spec.json`。动画只能用闭集内的名称（进入 18 / 退出 9 / 强调 10 / 转场 18）。
+按 [references/spec-schema.md](references/spec-schema.md) 编写 `video-spec.json`。动画只能用闭集内的名称（进入 19 / 退出 10 / 强调 10 / 转场 18，以 `validate` 校验为准）。
 
 ### 步骤 3：校验与布局质检
 

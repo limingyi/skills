@@ -179,7 +179,7 @@ function drawBadge(c, el, box, v) {
   });
 }
 
-function drawShape(c, el, box, v) {   // v1.1: shape 补上实际绘制（此前仅有占位类型不渲染）
+function drawShape(c, el, box, v) {   // shape: rect|ellipse|line
   withTransform(c, box, v, () => {
     const kind = el.kind || 'rect';
     if (kind === 'line') {

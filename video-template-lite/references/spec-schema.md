@@ -57,7 +57,7 @@
 
 `title` `eyebrow`（标题上方小字） `subtitle` `body` `bullets`（`items[]` 或 `text[]`） `screenshot` `image` `badge`（`shape: pill|tag`，`tiltDeg`） `endcard` `shape`
 
-`shape` 装饰性图形（v1.1 起实际绘制）：`kind: rect|ellipse|line`（默认 rect）、`fill`、`border`/`borderWidth`、`radius`（line 为 `thickness`）。至少给 fill/border/color 之一，否则不可见；QC 不对 shape 做重叠检查（视为背景层）。
+`shape` 装饰性图形：`kind: rect|ellipse|line`（默认 rect）、`fill`、`border`/`borderWidth`、`radius`（line 为 `thickness`）。至少给 fill/border/color 之一，否则不可见；QC 不对 shape 做重叠检查（视为背景层）。
 
 ## 动画闭集
 

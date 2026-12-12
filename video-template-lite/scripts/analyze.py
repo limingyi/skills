@@ -196,7 +196,7 @@ def transition_guess(video: str, t_cut: float, fps: float, crop: str | None) -> 
     return {"type": kind, "duration": dur, "peakDiff": round(peak, 1), "frames": span}
 
 
-# ---------------------------------------------------------------- v1.2: 入场方向推断
+# ---------------------------------------------------------------- 入场方向推断
 
 def entrance_guess(video: str, st: float, dur: float, fps: float, crop: str | None) -> dict:
     """入场方向推断（非确定性，供 Agent 参考）: 对比入场早期帧与稳定帧，
@@ -239,7 +239,7 @@ def entrance_guess(video: str, st: float, dur: float, fps: float, crop: str | No
             "note": "非确定性推断，Agent 读帧确认后填写 anim.type"}
 
 
-# ---------------------------------------------------------------- v1.2: 静音点吸附场景边界
+# ---------------------------------------------------------------- 静音点吸附场景边界
 
 def snap_bounds_to_silence(bounds: list[float], silences: list[tuple[float, float]],
                            min_dur: float = 0.8, tol: float = 0.6) -> tuple[list[float], list[dict]]:
@@ -269,7 +269,7 @@ def snap_bounds_to_silence(bounds: list[float], silences: list[tuple[float, floa
     return out, corrections
 
 
-# ---------------------------------------------------------------- v1.2: 本地 OCR 回填文案
+# ---------------------------------------------------------------- 本地 OCR 回填文案
 
 _OCR_ENGINE = None
 
@@ -460,7 +460,7 @@ def main() -> int:
     has_audio = any(s["codec_type"] == "audio" for s in info["streams"])
     corrections = []
     if snap_applied and not args.no_snap and has_audio and len(bounds) > 2:
-        # v1.2: 场景内边界吸附到旁白停顿（静音 ≥0.25s 且与边界距离 ≤0.6s）
+        # 场景内边界吸附到旁白停顿（静音 ≥0.25s 且与边界距离 ≤0.6s）
         silences = silence_map(args.video, noise="-35dB", d=0.25)
         bounds, corrections = snap_bounds_to_silence(bounds, silences)
         if corrections:
