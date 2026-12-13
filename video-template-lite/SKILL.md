@@ -39,6 +39,8 @@ cd <skill-root>/scripts && python vtl.py analyze --video <in.mp4> --out <templat
 
 按 [references/spec-schema.md](references/spec-schema.md) 编写 `video-spec.json`。动画只能用闭集内的名称（进入 19 / 退出 10 / 强调 10 / 转场 18，以 `validate` 校验为准）。
 
+**逐元素入场**：不要让一屏元素同时出现。每个元素给独立 `anim.delay`，锚点取字幕段起点（`seg_at`），一个场景最多三级：外壳先落 → 主体（强调短语 / 截图）跟旁白 → 页脚/贴纸/结尾卡补上。一张 PNG 里的多个元素要"依次进入"，先拆成多张 PNG（标题拆 base + 强调层，窗口卡拆壳 + 截图 + 页脚），再分别入场。`anim.delay` 无上限，但最后一级必须 ≤ 场景时长 − 1.0s。规程与代码见 [references/entrance-choreography.md](references/entrance-choreography.md)，马克笔标题用 `scripts/art_kit.py` 的 `marker_headline()`（按墨迹外框加 padding，四边等距）。
+
 ### 步骤 3：校验与布局质检
 
 ```bash
@@ -101,11 +103,15 @@ ffmpeg/ffprobe（PATH 中）、Python 3.10+ 含 Pillow/numpy、Node 18+、浏览
 | 原片版式 7 种预设装不下 | 用 `free` 布局：元素逐个带 `zone:[x,y,w,h]`（相对可用区比例），QC 与渲染同源约束 |
 | 需要路径动画/3D/粒子/口播对口型/实拍重建 | 本技能明确不支持（闭集词表），告知用户边界并建议 openmotion 系列技能 |
 | 改了文案要重渲很慢 | `render --only <场景id>` 增量渲染，其余场景复用缓存帧 |
+| 一屏元素同时出现、节奏拖沓 | 拆层（标题 base/hot、卡片壳/截图/页脚）+ 逐元素 `anim.delay` 锚字幕段，见 [references/entrance-choreography.md](references/entrance-choreography.md) |
+| 马克笔色块四边不像居中 | 用 `art_kit.marker_headline()`，按栅格化墨迹 bbox 加 padding（`textbbox` 会把字身留白算进去） |
 
 ## 参考
 
 - [references/analysis-checklist.md](references/analysis-checklist.md)：视频转模板必采集字段清单（动画/主题/字幕/音频）
 - [references/spec-schema.md](references/spec-schema.md)：video-spec.json 完整契约与动画闭集
 - [references/layout-rules.md](references/layout-rules.md)：布局安全规则（安全区/字幕条/padding/缩字策略）
+- [references/entrance-choreography.md](references/entrance-choreography.md)：逐元素入场编排（节奏分级 / 锚定字幕段 / 拆层方法 / 马克笔底排版红线）
+- [scripts/art_kit.py](scripts/art_kit.py)：大字报素材工具（`marker_headline()` 墨迹居中马克笔标题、`seg_at()` / `clamp_delays()` 入场时间计算）
 - [references/tts-recipe.md](references/tts-recipe.md)：旁白 TTS 配方（edge-tts 音色/语速/静音裁剪/字幕对齐）
 - [examples/mini-spec/](examples/mini-spec/)：可运行的最小示例（含 free 布局与 shape 元素 + 渲染预览帧）

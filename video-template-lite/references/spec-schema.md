@@ -63,6 +63,8 @@
 
 ### 进入 `anim`（≤0.45s，`delay` 可选）
 
+`delay` 是**元素入场起始时间**，没有上限（0 默认）。用它可以做逐元素依次入场：每个元素取不同 `delay`，锚点用字幕段起点（见 [entrance-choreography.md](entrance-choreography.md)）。`bullets` 还支持 `stagger`（每项追加间隔）。
+
 | 类别 | 名称 | 效果 |
 |---|---|---|
 | 淡入 | `fade` `fade-up` `fade-down` | 透明度 + 轻位移 |
@@ -93,6 +95,7 @@
 - `caption.segments` 必须有 `text/start/end` 且 `end > start`
 - 场景 `duration` 建议 ≥ 旁白时长 + 0.5s
 - 元素 `zone`（如有）须为 4 个 0..1 数字；`free` 布局每个元素必须带 zone
+- 入场 `delay` 无上限，但最后一级入场须 ≤ `场景 duration − 1.0`（否则被转场切掉）；同场景多层叠放（标题 base/hot、卡片壳/截图/页脚）会触发 `qc_layout` 的「元素重叠 WARN」，属预期，只要 `errors = 0` 即通过
 
 ## 渲染命令
 
